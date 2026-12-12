@@ -2,4 +2,18 @@
 .godot/
 /android/
 
+# Local / design notes
 factorygamedeepdive.txt
+
+# C++ / SCons build artifacts
+build/
+*.obj
+*.obj.import
+*.os
+*.exp
+*.lib
+*.pdb
+~*.dll
+*.tmp
+*.TMP
+.sconsign.dblite

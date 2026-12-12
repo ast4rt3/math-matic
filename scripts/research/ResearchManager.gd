@@ -1,0 +1,640 @@
+class_name ResearchManager
+extends Node
+## Manages the data-driven tech DAG, active research delivery progress,
+## building/digit/operator unlocks, and global tycoon modifiers.
+
+const _TechNode := preload("res://scripts/research/TechNode.gd")
+
+signal research_progress_changed(tech_id: StringName)
+signal tech_unlocked(tech_id: StringName)
+signal active_tech_changed(tech_id: StringName)
+
+var tech_nodes: Dictionary = {} # StringName -> TechNode
+var tech_order: Array[StringName] = []
+var unlocked_techs: Dictionary = {} # StringName -> bool
+var active_tech_id: StringName = &""
+var progress: Dictionary = {} # StringName -> Array[int]
+var sandbox_unlocked: bool = false
+
+
+func _init() -> void:
+	load_tech_tree(build_default_tech_tree())
+
+
+func _ready() -> void:
+	var registry := _get_registry()
+	if registry != null and registry.has_method("get_all_techs"):
+		var reg_techs: Array = registry.get_all_techs()
+		if not reg_techs.is_empty():
+			var typed: Array[_TechNode] = []
+			for t in reg_techs:
+				if t is _TechNode:
+					typed.append(t)
+			if not typed.is_empty():
+				load_tech_tree(typed)
+
+
+func load_tech_tree(nodes: Array[_TechNode]) -> void:
+	tech_nodes.clear()
+	tech_order.clear()
+	unlocked_techs.clear()
+	progress.clear()
+	active_tech_id = &""
+	sandbox_unlocked = false
+
+	for node in nodes:
+		if node == null or node.id == &"":
+			continue
+		tech_nodes[node.id] = node
+		tech_order.append(node.id)
+		var counts: Array[int] = []
+		counts.resize(node.number_requirements.size())
+		counts.fill(0)
+		progress[node.id] = counts
+
+		# Tier 0 free starting nodes unlock automatically.
+		if node.tier == 0 and node.prerequisites.is_empty() and node.credit_cost <= 0.0 and node.number_requirements.is_empty():
+			unlocked_techs[node.id] = true
+
+
+func get_tech(tech_id: StringName) -> _TechNode:
+	return tech_nodes.get(tech_id, null)
+
+
+func get_all_techs() -> Array[_TechNode]:
+	var result: Array[_TechNode] = []
+	for tid in tech_order:
+		var node: _TechNode = tech_nodes.get(tid, null)
+		if node != null:
+			result.append(node)
+	return result
+
+
+func is_tech_unlocked(tech_id: StringName) -> bool:
+	return bool(unlocked_techs.get(tech_id, false))
+
+
+func can_start_tech(tech_id: StringName) -> bool:
+	if is_tech_unlocked(tech_id):
+		return false
+	var node: _TechNode = tech_nodes.get(tech_id, null)
+	if node == null:
+		return false
+	for prereq in node.prerequisites:
+		if not is_tech_unlocked(prereq):
+			return false
+	return true
+
+
+func set_active_tech(tech_id: StringName) -> bool:
+	if tech_id == &"":
+		active_tech_id = &""
+		active_tech_changed.emit(&"")
+		return true
+	if not can_start_tech(tech_id):
+		return false
+	active_tech_id = tech_id
+	active_tech_changed.emit(tech_id)
+	return true
+
+
+func get_tech_progress(tech_id: StringName) -> Array[int]:
+	var existing = progress.get(tech_id, null)
+	if existing is Array:
+		var typed: Array[int] = []
+		for v in existing:
+			typed.append(int(v))
+		return typed
+	return []
+
+
+func are_number_requirements_met(tech_id: StringName) -> bool:
+	var node: _TechNode = tech_nodes.get(tech_id, null)
+	if node == null:
+		return false
+	if node.number_requirements.is_empty():
+		return true
+	var counts: Array = progress.get(tech_id, [])
+	for i in range(node.number_requirements.size()):
+		var req: Dictionary = node.number_requirements[i]
+		var required_count: int = int(req.get("count", 0))
+		var have_count: int = int(counts[i]) if i < counts.size() else 0
+		if have_count < required_count:
+			return false
+	return true
+
+
+func can_complete_tech(tech_id: StringName, economy_manager = null) -> bool:
+	if not can_start_tech(tech_id):
+		return false
+	if not are_number_requirements_met(tech_id):
+		return false
+	var node: _TechNode = tech_nodes.get(tech_id, null)
+	if node == null:
+		return false
+	if economy_manager != null and node.credit_cost > 0.0:
+		return economy_manager.can_afford(node.credit_cost)
+	return true
+
+
+func on_number_delivered(val) -> bool:
+	if active_tech_id == &"" or val == null:
+		return false
+	if is_tech_unlocked(active_tech_id):
+		return false
+	var node: _TechNode = tech_nodes.get(active_tech_id, null)
+	if node == null or node.number_requirements.is_empty():
+		return false
+
+	var counts: Array = progress.get(active_tech_id, [])
+	if counts.size() < node.number_requirements.size():
+		var resized: Array[int] = []
+		resized.resize(node.number_requirements.size())
+		for i in range(node.number_requirements.size()):
+			resized[i] = int(counts[i]) if i < counts.size() else 0
+		counts = resized
+		progress[active_tech_id] = counts
+
+	var progressed := false
+	for i in range(node.number_requirements.size()):
+		var req: Dictionary = node.number_requirements[i]
+		var needed: int = int(req.get("count", 0))
+		if int(counts[i]) >= needed:
+			continue
+		if _TechNode.matches_requirement(req, val):
+			counts[i] = int(counts[i]) + 1
+			progressed = true
+
+	if progressed:
+		research_progress_changed.emit(active_tech_id)
+		var events := _get_events()
+		if events != null:
+			events.research_progress_changed.emit(active_tech_id)
+	return progressed
+
+
+func try_complete_tech(tech_id: StringName, economy_manager = null) -> bool:
+	if not can_complete_tech(tech_id, economy_manager):
+		return false
+	var node: _TechNode = tech_nodes.get(tech_id, null)
+	if node == null:
+		return false
+	if economy_manager != null and node.credit_cost > 0.0:
+		if not economy_manager.spend_credits(node.credit_cost):
+			return false
+
+	unlocked_techs[tech_id] = true
+	if active_tech_id == tech_id:
+		active_tech_id = &""
+		active_tech_changed.emit(&"")
+
+	tech_unlocked.emit(tech_id)
+	var events := _get_events()
+	if events != null:
+		events.tech_unlocked.emit(tech_id)
+	return true
+
+
+func unlock_all_for_sandbox() -> void:
+	sandbox_unlocked = true
+	var events := _get_events()
+	for tid in tech_order:
+		var node: _TechNode = tech_nodes.get(tid, null)
+		if node == null:
+			continue
+		var counts: Array[int] = []
+		for req in node.number_requirements:
+			counts.append(int(req.get("count", 0)))
+		progress[tid] = counts
+		if not is_tech_unlocked(tid):
+			unlocked_techs[tid] = true
+			tech_unlocked.emit(tid)
+			if events != null:
+				events.tech_unlocked.emit(tid)
+	if active_tech_id != &"":
+		active_tech_id = &""
+		active_tech_changed.emit(&"")
+
+
+func is_building_unlocked(def_id: StringName) -> bool:
+	if sandbox_unlocked:
+		return true
+	for tid in unlocked_techs.keys():
+		if not bool(unlocked_techs[tid]):
+			continue
+		var node: _TechNode = tech_nodes.get(tid, null)
+		if node != null and node.unlocks_buildings.has(def_id):
+			return true
+	return false
+
+
+func is_digit_unlocked(digit: int) -> bool:
+	if sandbox_unlocked:
+		return true
+	for tid in unlocked_techs.keys():
+		if not bool(unlocked_techs[tid]):
+			continue
+		var node: _TechNode = tech_nodes.get(tid, null)
+		if node != null and node.unlocks_digits.has(digit):
+			return true
+	return false
+
+
+func get_unlocked_digits() -> Array[int]:
+	var seen: Dictionary = {}
+	var result: Array[int] = []
+	for tid in tech_order:
+		if not sandbox_unlocked and not is_tech_unlocked(tid):
+			continue
+		var node: _TechNode = tech_nodes.get(tid, null)
+		if node == null:
+			continue
+		for d in node.unlocks_digits:
+			if not seen.has(d):
+				seen[d] = true
+				result.append(d)
+	result.sort()
+	return result
+
+
+func get_unlocked_formula_ops() -> Array[StringName]:
+	var seen: Dictionary = {}
+	var result: Array[StringName] = []
+	for tid in tech_order:
+		if not sandbox_unlocked and not is_tech_unlocked(tid):
+			continue
+		var node: _TechNode = tech_nodes.get(tid, null)
+		if node == null:
+			continue
+		for op in node.unlocks_formula_ops:
+			if not seen.has(op):
+				seen[op] = true
+				result.append(op)
+	return result
+
+
+func get_wire_speed_multiplier() -> float:
+	var mult: float = 1.0
+	for tid in tech_order:
+		if not is_tech_unlocked(tid):
+			continue
+		var node: _TechNode = tech_nodes.get(tid, null)
+		if node != null and node.global_modifiers.has("wire_speed_mult"):
+			mult *= float(node.global_modifiers["wire_speed_mult"])
+	return mult
+
+
+func get_formula_complexity_cap() -> int:
+	var cap: int = 0
+	for tid in tech_order:
+		if not is_tech_unlocked(tid):
+			continue
+		var node: _TechNode = tech_nodes.get(tid, null)
+		if node != null and node.global_modifiers.has("formula_complexity_cap"):
+			cap = maxi(cap, int(node.global_modifiers["formula_complexity_cap"]))
+	return cap
+
+
+func get_bonus_contract_slots() -> int:
+	var bonus: int = 0
+	for tid in tech_order:
+		if not is_tech_unlocked(tid):
+			continue
+		var node: _TechNode = tech_nodes.get(tid, null)
+		if node != null and node.global_modifiers.has("contract_slots"):
+			bonus += int(node.global_modifiers["contract_slots"])
+	return bonus
+
+
+func get_market_price_multiplier() -> float:
+	var mult: float = 1.0
+	for tid in tech_order:
+		if not is_tech_unlocked(tid):
+			continue
+		var node: _TechNode = tech_nodes.get(tid, null)
+		if node != null and node.global_modifiers.has("market_price_mult"):
+			mult *= float(node.global_modifiers["market_price_mult"])
+	return mult
+
+
+func has_standing_orders() -> bool:
+	for tid in tech_order:
+		if not is_tech_unlocked(tid):
+			continue
+		var node: _TechNode = tech_nodes.get(tid, null)
+		if node != null and bool(node.global_modifiers.get("standing_orders", false)):
+			return true
+	return false
+
+
+func get_bonus_compute() -> float:
+	var bonus: float = 0.0
+	for tid in tech_order:
+		if not is_tech_unlocked(tid):
+			continue
+		var node: _TechNode = tech_nodes.get(tid, null)
+		if node != null and node.global_modifiers.has("compute_bonus"):
+			bonus += float(node.global_modifiers["compute_bonus"])
+	return bonus
+
+
+func serialize() -> Dictionary:
+	var unlocked_list: Array[String] = []
+	for tid in tech_order:
+		if is_tech_unlocked(tid):
+			unlocked_list.append(String(tid))
+
+	var serialized_progress: Dictionary = {}
+	for tid in tech_order:
+		var counts: Array = progress.get(tid, [])
+		var copy: Array[int] = []
+		for c in counts:
+			copy.append(int(c))
+		serialized_progress[String(tid)] = copy
+
+	return {
+		"unlocked_techs": unlocked_list,
+		"active_tech_id": String(active_tech_id),
+		"progress": serialized_progress,
+		"sandbox_unlocked": sandbox_unlocked,
+	}
+
+
+func deserialize(data: Dictionary) -> void:
+	unlocked_techs.clear()
+	sandbox_unlocked = bool(data.get("sandbox_unlocked", false))
+
+	var unlocked_list = data.get("unlocked_techs", [])
+	if unlocked_list is Array:
+		for tid_str in unlocked_list:
+			var tid := StringName(str(tid_str))
+			if tech_nodes.has(tid):
+				unlocked_techs[tid] = true
+
+	# Ensure free T0 nodes stay unlocked even if save was partial.
+	for tid in tech_order:
+		var node: _TechNode = tech_nodes[tid]
+		if node.tier == 0 and node.prerequisites.is_empty() and node.credit_cost <= 0.0 and node.number_requirements.is_empty():
+			unlocked_techs[tid] = true
+
+	var raw_progress = data.get("progress", {})
+	for tid in tech_order:
+		var node: _TechNode = tech_nodes[tid]
+		var counts: Array[int] = []
+		counts.resize(node.number_requirements.size())
+		counts.fill(0)
+		if raw_progress is Dictionary and raw_progress.has(String(tid)):
+			var saved_arr = raw_progress[String(tid)]
+			if saved_arr is Array:
+				for i in range(mini(counts.size(), saved_arr.size())):
+					counts[i] = maxi(0, int(saved_arr[i]))
+		progress[tid] = counts
+
+	var saved_active := StringName(str(data.get("active_tech_id", "")))
+	if saved_active != &"" and can_start_tech(saved_active):
+		active_tech_id = saved_active
+	else:
+		active_tech_id = &""
+
+
+func _get_events() -> Node:
+	if not is_inside_tree():
+		return null
+	var tree := get_tree()
+	if tree != null and tree.root != null:
+		return tree.root.get_node_or_null("GameEvents")
+	return null
+
+
+func _get_registry() -> Node:
+	if not is_inside_tree():
+		return null
+	var tree := get_tree()
+	if tree != null and tree.root != null:
+		return tree.root.get_node_or_null("GameRegistry")
+	return null
+
+
+static func _make_tech(
+	p_id: StringName,
+	p_title: String,
+	p_desc: String,
+	p_tier: int,
+	p_pos: Vector2,
+	p_prereqs: Array[StringName],
+	p_credits: float,
+	p_reqs: Array[Dictionary],
+	p_buildings: Array[StringName],
+	p_ops: Array[StringName],
+	p_digits: Array[int],
+	p_mods: Dictionary = {}
+) -> _TechNode:
+	var t := _TechNode.new()
+	t.id = p_id
+	t.title = p_title
+	t.description = p_desc
+	t.tier = p_tier
+	t.grid_pos = p_pos
+	t.prerequisites = p_prereqs
+	t.credit_cost = p_credits
+	t.number_requirements = p_reqs
+	t.unlocks_buildings = p_buildings
+	t.unlocks_formula_ops = p_ops
+	t.unlocks_digits = p_digits
+	t.global_modifiers = p_mods
+	return t
+
+
+static func build_default_tech_tree() -> Array[_TechNode]:
+	var nodes: Array[_TechNode] = []
+
+	# Tier 0
+	nodes.append(_make_tech(
+		&"t0_basics",
+		"Foundations",
+		"Basic digit extraction, addition, Core delivery, and Wire Mk1.",
+		0, Vector2(0, 1),
+		[], 0.0, [],
+		[&"mine_1", &"adder", &"core", &"wire_mk1"],
+		[&"+"],
+		[1],
+		{}
+	))
+
+	# Tier 1
+	nodes.append(_make_tech(
+		&"t1_sub_neg",
+		"Subtraction & Negatives",
+		"Unlock Subtractor, Negator, digits 0 & 2, and '-' operator.",
+		1, Vector2(1, 0),
+		[&"t0_basics"], 25.0,
+		[{"matcher": "exact", "target": "2", "count": 30, "label": "2"}],
+		[&"subtractor", &"negator"],
+		[&"-"],
+		[0, 2],
+		{}
+	))
+	nodes.append(_make_tech(
+		&"t1_multiply",
+		"Multiplication",
+		"Unlock Multiplier, digit 3, and '*' operator.",
+		1, Vector2(1, 1),
+		[&"t0_basics"], 40.0,
+		[{"matcher": "exact", "target": "4", "count": 40, "label": "4"}],
+		[&"multiplier"],
+		[&"*"],
+		[3],
+		{}
+	))
+	nodes.append(_make_tech(
+		&"t1_logistics",
+		"Flow Logistics",
+		"Unlock Splitter, Merger, and non-mixing Wire Crossings.",
+		1, Vector2(1, 2),
+		[&"t0_basics"], 35.0,
+		[{"matcher": "exact", "target": "3", "count": 50, "label": "3"}],
+		[&"splitter", &"merger", &"crossing"],
+		[],
+		[],
+		{}
+	))
+
+	# Tier 2
+	nodes.append(_make_tech(
+		&"t2_division",
+		"Division & Fractions",
+		"Unlock exact Rational Divider, Modulo, and '/' & '%' operators.",
+		2, Vector2(2, 0),
+		[&"t1_sub_neg", &"t1_multiply"], 120.0,
+		[{"matcher": "exact", "target": "12", "count": 60, "label": "12"}],
+		[&"divider", &"modulo"],
+		[&"/", &"%"],
+		[],
+		{}
+	))
+	nodes.append(_make_tech(
+		&"t2_logic",
+		"Number Logic",
+		"Unlock Filter/Comparator, Buffer, and comparison operators.",
+		2, Vector2(2, 1),
+		[&"t1_sub_neg", &"t1_logistics"], 140.0,
+		[{"matcher": "exact", "target": "7", "count": 50, "label": "7"}],
+		[&"filter", &"buffer"],
+		[&"==", &"!=", &"<", &"<=", &">", &">="],
+		[],
+		{}
+	))
+	nodes.append(_make_tech(
+		&"t2_formula_1",
+		"Formula Foundry I",
+		"Unlock programmable Formula Machine Mk1 (a, b; complexity cap 6).",
+		2, Vector2(2, 2),
+		[&"t1_multiply", &"t1_logistics"], 200.0,
+		[{"matcher": "exact", "target": "15", "count": 80, "label": "15"}],
+		[&"formula_mk1"],
+		[],
+		[],
+		{"formula_complexity_cap": 6}
+	))
+	nodes.append(_make_tech(
+		&"t2_conduits",
+		"High-Speed Conduits",
+		"Unlock Wire Mk2, digits 4-9, +25% wire speed, and +30 Compute.",
+		2, Vector2(2, 3),
+		[&"t1_logistics"], 180.0,
+		[{"matcher": "exact", "target": "6", "count": 100, "label": "6"}],
+		[&"wire_mk2"],
+		[],
+		[4, 5, 6, 7, 8, 9],
+		{"wire_speed_mult": 1.25, "compute_bonus": 30.0}
+	))
+
+	# Tier 3
+	nodes.append(_make_tech(
+		&"t3_sequences",
+		"Sequence Generators",
+		"Unlock Sequence Generator (Naturals, Evens, Primes, Fibonacci) and -1 source.",
+		3, Vector2(3, 0),
+		[&"t2_logic"], 350.0,
+		[{"matcher": "prime_gt", "min": 10, "count": 40, "label": "Prime > 10"}],
+		[&"seq_generator"],
+		[],
+		[-1],
+		{}
+	))
+	nodes.append(_make_tech(
+		&"t3_powers",
+		"Powers & Number Theory",
+		"Unlock Power, Root, GCD machines and advanced arithmetic functions.",
+		3, Vector2(3, 1),
+		[&"t2_division"], 400.0,
+		[{"matcher": "exact", "target": "64", "count": 80, "label": "64"}],
+		[&"power_op", &"root_op", &"gcd_op"],
+		[&"^", &"sqrt", &"abs", &"floor", &"ceil", &"round", &"min", &"max", &"gcd", &"lcm"],
+		[],
+		{}
+	))
+	nodes.append(_make_tech(
+		&"t3_formula_2",
+		"Formula Foundry II",
+		"Unlock Formula Machine Mk2 (a, b, c; complexity cap 14) and +50 Compute.",
+		3, Vector2(3, 2),
+		[&"t2_division", &"t2_formula_1"], 500.0,
+		[{"matcher": "rational", "count": 50, "label": "Any Fraction"}],
+		[&"formula_mk2"],
+		[],
+		[],
+		{"formula_complexity_cap": 14, "compute_bonus": 50.0}
+	))
+	nodes.append(_make_tech(
+		&"t3_exchange",
+		"Math Exchange",
+		"Unlock Standing Orders, +1 Contract Slot, +25% Market Prices, and Compute Generator.",
+		3, Vector2(3, 3),
+		[&"t2_conduits"], 600.0,
+		[],
+		[&"compute_gen"],
+		[],
+		[],
+		{"standing_orders": true, "contract_slots": 1, "market_price_mult": 1.25}
+	))
+
+	# Tier 4
+	nodes.append(_make_tech(
+		&"t4_formula_3",
+		"Formula Lab Mk3",
+		"Unlock Formula Machine Mk3 (a-d; complexity cap 30), transcendental/conditional ops, and +100 Compute.",
+		4, Vector2(4, 1),
+		[&"t3_powers", &"t3_formula_2"], 1200.0,
+		[{"matcher": "prime_gt", "min": 50, "count": 60, "label": "Prime > 50"}],
+		[&"formula_mk3"],
+		[&"log", &"ln", &"exp", &"sin", &"cos", &"pow", &"if", &"pi", &"e"],
+		[],
+		{"formula_complexity_cap": 30, "compute_bonus": 100.0}
+	))
+	nodes.append(_make_tech(
+		&"t4_quantum_bus",
+		"Quantum Bus",
+		"Unlock Wire Mk3, Duplicator, and 1.5x wire speed boost.",
+		4, Vector2(4, 2),
+		[&"t3_formula_2", &"t3_exchange"], 1500.0,
+		[{"matcher": "exact", "target": "100", "count": 120, "label": "100"}],
+		[&"wire_mk3", &"duplicator"],
+		[],
+		[],
+		{"wire_speed_mult": 1.5}
+	))
+	nodes.append(_make_tech(
+		&"t4_defense",
+		"Ballistic Math Defense",
+		"Unlock Math Turret for optional Defense Mode encounters.",
+		4, Vector2(4, 3),
+		[&"t2_logic"], 250.0,
+		[{"matcher": "exact", "target": "10", "count": 40, "label": "10"}],
+		[&"turret"],
+		[],
+		[],
+		{}
+	))
+
+	return nodes

@@ -1,97 +1,157 @@
 extends Node
 class_name GridSystem
 
-var grid_data: Dictionary = {}
-var astar: AStarGrid2D = AStarGrid2D.new()
-var _solid_cells = []
+const TILE_SIZE: int = 16
 
-var wire_system # Will be set by World
-var limit_left = -2000
-var limit_top = -2000
-var limit_right = 2000
-var limit_bottom = 2000
+var wire_system: Node = null
 
-func _init():
-	astar.region = Rect2i(-1600, -1600, 3200, 3200)
-	astar.cell_size = Vector2(4, 4)
-	astar.diagonal_mode = AStarGrid2D.DIAGONAL_MODE_NEVER
-	astar.update()
+var tile_min: Vector2i = Vector2i(-128, -128)
+var tile_max: Vector2i = Vector2i(128, 128)
 
-func setup_bounds(rect: Rect2, tile_size: Vector2):
-	limit_left = rect.position.x * tile_size.x
-	limit_top = rect.position.y * tile_size.y
-	limit_right = (rect.position.x + rect.size.x) * tile_size.x
-	limit_bottom = (rect.position.y + rect.size.y) * tile_size.y
+var limit_left: float = -2048.0
+var limit_top: float = -2048.0
+var limit_right: float = 2048.0
+var limit_bottom: float = 2048.0
 
-func update_astar():
-	for cell in _solid_cells:
-		if astar.is_in_boundsv(cell):
-			astar.set_point_solid(cell, false)
-	_solid_cells.clear()
-	for cell in grid_data:
-		if astar.is_in_boundsv(cell):
-			astar.set_point_solid(cell, true)
-			_solid_cells.append(cell)
+var tile_to_building: Dictionary = {} # Vector2i -> int (building_id)
+var buildings_by_id: Dictionary = {} # int -> {node, def_id, origin_tile, footprint}
 
-func add_building(building: Node2D, b_type: String):
-	var size = get_building_size(b_type)
-	var top_left = building.global_position - Vector2(size/2, size/2)
-	var start_cell = pos_to_cell(top_left)
-	var cells = size / 4
-	for x in range(cells):
-		for y in range(cells):
-			var c = start_cell + Vector2i(x, y)
-			var is_b = true
-			grid_data[c] = { "type": b_type, "ref": building, "is_building": is_b }
-			
-	if wire_system:
-		var wire_tiles = size / 16
-		for wx in range(wire_tiles):
-			for wy in range(wire_tiles):
-				var tile = wire_system.pos_to_wire_tile(top_left + Vector2(wx * 16 + 8, wy * 16 + 8))
-				if wire_system.has_wire(tile):
-					wire_system.remove_wire(tile)
-		wire_system.queue_redraw()
-	update_astar()
 
-func remove_building(building: Node2D):
-	if building.name == "Core": return
-	var cells_to_erase = []
-	for c in grid_data:
-		if (grid_data[c].type in ["miner", "adder", "turret"]) and grid_data[c].ref == building:
-			cells_to_erase.append(c)
-	for c in cells_to_erase:
-		grid_data.erase(c)
-	building.queue_free()
-	update_astar()
+func setup_bounds(world_rect: Rect2) -> void:
+	tile_min = Vector2i(
+		int(ceil(world_rect.position.x / float(TILE_SIZE))),
+		int(ceil(world_rect.position.y / float(TILE_SIZE)))
+	)
+	tile_max = Vector2i(
+		int(floor((world_rect.position.x + world_rect.size.x) / float(TILE_SIZE))),
+		int(floor((world_rect.position.y + world_rect.size.y) / float(TILE_SIZE)))
+	)
+	limit_left = float(tile_min.x * TILE_SIZE)
+	limit_top = float(tile_min.y * TILE_SIZE)
+	limit_right = float(tile_max.x * TILE_SIZE)
+	limit_bottom = float(tile_max.y * TILE_SIZE)
 
-func get_building_size(b_type: String) -> int:
-	if b_type == "miner": return 32
-	if b_type == "adder" or b_type == "turret" or b_type == "core": return 64
-	return 32
 
-func can_place_building(pos: Vector2, b_type: String) -> bool:
-	var size = get_building_size(b_type)
-	var top_left = pos - Vector2(size/2, size/2)
-	
-	if top_left.x < limit_left or top_left.y < limit_top or (top_left.x + size) > limit_right or (top_left.y + size) > limit_bottom:
+func pos_to_tile(world_pos: Vector2) -> Vector2i:
+	return Vector2i(
+		int(floor(world_pos.x / float(TILE_SIZE))),
+		int(floor(world_pos.y / float(TILE_SIZE)))
+	)
+
+
+func tile_to_world_center(tile: Vector2i) -> Vector2:
+	return Vector2(
+		(float(tile.x) + 0.5) * float(TILE_SIZE),
+		(float(tile.y) + 0.5) * float(TILE_SIZE)
+	)
+
+
+func footprint_to_world_center(origin_tile: Vector2i, footprint: Vector2i) -> Vector2:
+	return Vector2(origin_tile) * float(TILE_SIZE) + Vector2(footprint) * (float(TILE_SIZE) * 0.5)
+
+
+func world_to_origin_tile(world_pos: Vector2, footprint: Vector2i) -> Vector2i:
+	var half_size := Vector2(footprint) * (float(TILE_SIZE) * 0.5)
+	var origin_f := (world_pos - half_size) / float(TILE_SIZE)
+	return Vector2i(int(round(origin_f.x)), int(round(origin_f.y)))
+
+
+func is_tile_in_bounds(tile: Vector2i) -> bool:
+	return (
+		tile.x >= tile_min.x
+		and tile.y >= tile_min.y
+		and tile.x < tile_max.x
+		and tile.y < tile_max.y
+	)
+
+
+func is_rect_in_bounds(origin_tile: Vector2i, footprint: Vector2i) -> bool:
+	if footprint.x <= 0 or footprint.y <= 0:
 		return false
-		
-	var start_cell = pos_to_cell(top_left)
-	var cells = size / 4
-	for x in range(cells):
-		for y in range(cells):
-			var c = start_cell + Vector2i(x, y)
-			if grid_data.has(c):
+	return (
+		origin_tile.x >= tile_min.x
+		and origin_tile.y >= tile_min.y
+		and (origin_tile.x + footprint.x) <= tile_max.x
+		and (origin_tile.y + footprint.y) <= tile_max.y
+	)
+
+
+func can_place(origin_tile: Vector2i, footprint: Vector2i) -> bool:
+	if not is_rect_in_bounds(origin_tile, footprint):
+		return false
+	for x in range(footprint.x):
+		for y in range(footprint.y):
+			var tile := origin_tile + Vector2i(x, y)
+			if tile_to_building.has(tile):
 				return false
 	return true
 
-func pos_to_cell(pos: Vector2) -> Vector2i:
-	return Vector2i(floor(pos.x / 4.0), floor(pos.y / 4.0))
 
-func snap_building(pos: Vector2) -> Vector2:
-	var tile_size = 16
-	return Vector2(
-		round(pos.x / tile_size) * tile_size,
-		round(pos.y / tile_size) * tile_size
-	)
+func register_building(
+	building_id: int,
+	node: Node,
+	def_id: StringName,
+	origin_tile: Vector2i,
+	footprint: Vector2i
+) -> void:
+	if buildings_by_id.has(building_id):
+		unregister_building(building_id)
+
+	buildings_by_id[building_id] = {
+		"node": node,
+		"def_id": def_id,
+		"origin_tile": origin_tile,
+		"footprint": footprint,
+	}
+
+	var removed_any_wire := false
+	for x in range(footprint.x):
+		for y in range(footprint.y):
+			var tile := origin_tile + Vector2i(x, y)
+			tile_to_building[tile] = building_id
+			if wire_system != null and wire_system.has_method("has_wire") and wire_system.has_wire(tile):
+				wire_system.remove_wire(tile)
+				removed_any_wire = true
+
+	if removed_any_wire and wire_system != null and wire_system.has_method("queue_redraw"):
+		wire_system.queue_redraw()
+
+
+func unregister_building(building_id: int) -> void:
+	if not buildings_by_id.has(building_id):
+		return
+	var rec: Dictionary = buildings_by_id[building_id]
+	var origin: Vector2i = rec["origin_tile"]
+	var fp: Vector2i = rec["footprint"]
+	for x in range(fp.x):
+		for y in range(fp.y):
+			var tile := origin + Vector2i(x, y)
+			if tile_to_building.get(tile, -1) == building_id:
+				tile_to_building.erase(tile)
+	buildings_by_id.erase(building_id)
+
+
+func get_building_id_at(tile: Vector2i) -> int:
+	return int(tile_to_building.get(tile, -1))
+
+
+func get_building_at(tile: Vector2i) -> Node:
+	var bid := get_building_id_at(tile)
+	if bid == -1:
+		return null
+	var rec: Dictionary = buildings_by_id.get(bid, {})
+	if rec.is_empty():
+		return null
+	var node: Variant = rec.get("node", null)
+	if node != null and is_instance_valid(node):
+		return node as Node
+	return null
+
+
+func get_building_record(building_id: int) -> Dictionary:
+	return buildings_by_id.get(building_id, {})
+
+
+func clear() -> void:
+	tile_to_building.clear()
+	buildings_by_id.clear()

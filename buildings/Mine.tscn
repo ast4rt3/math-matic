@@ -3,18 +3,10 @@
 [ext_resource type="Texture2D" path="res://asset/miner32.png" id="1_evfvf"]
 [ext_resource type="Script" uid="uid://blhawjq4tdosi" path="res://buildings/mine.gd" id="2_minegd"]
 
-[sub_resource type="RectangleShape2D" id="RectangleShape2D_6hf0w"]
-size = Vector2(32, 32)
-
 [node name="Mine" type="Node2D" unique_id=1321175042]
 script = ExtResource("2_minegd")
 
 [node name="Sprite" type="Sprite2D" parent="." unique_id=1746763480]
 texture = ExtResource("1_evfvf")
-
-[node name="Clickarea" type="Area2D" parent="." unique_id=457680025]
-
-[node name="CollisionShape2D" type="CollisionShape2D" parent="Clickarea" unique_id=260122344]
-shape = SubResource("RectangleShape2D_6hf0w")
 
 [node name="OutputPort" type="Node2D" parent="." unique_id=21906023]

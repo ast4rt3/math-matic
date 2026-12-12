@@ -1,7 +1,8 @@
-# buildings/Mine.gd
+# buildings/mine.gd
 extends Node2D
 
 var output_value: float = 1.0
-var linked_to: Node = null  # reference to Core (or any building)
 
-@onready var output_port = $OutputPort
+
+func get_output_value() -> float:
+	return output_value

@@ -18,7 +18,7 @@ anchor_right = 1.0
 anchor_bottom = 1.0
 grow_horizontal = 2
 grow_vertical = 2
-color = Color(0.121569, 0.121569, 0.14902, 1)
+color = Color(0.0705882, 0.0823529, 0.109804, 1)
 
 [node name="CenterContainer" type="CenterContainer" parent="."]
 layout_mode = 1
@@ -30,44 +30,64 @@ grow_vertical = 2
 
 [node name="VBoxContainer" type="VBoxContainer" parent="CenterContainer"]
 layout_mode = 2
-theme_override_constants/separation = 40
+theme_override_constants/separation = 24
 
-[node name="Title" type="Label" parent="CenterContainer/VBoxContainer"]
+[node name="HeaderBox" type="VBoxContainer" parent="CenterContainer/VBoxContainer"]
 layout_mode = 2
+theme_override_constants/separation = 6
+
+[node name="Title" type="Label" parent="CenterContainer/VBoxContainer/HeaderBox"]
+layout_mode = 2
+theme_override_colors/font_color = Color(0.32, 0.85, 0.98, 1)
 theme_override_font_sizes/font_size = 64
 text = "MATH-MATIC"
 horizontal_alignment = 1
+
+[node name="Subtitle" type="Label" parent="CenterContainer/VBoxContainer/HeaderBox"]
+layout_mode = 2
+theme_override_colors/font_color = Color(0.65, 0.72, 0.82, 1)
+theme_override_font_sizes/font_size = 18
+text = "NUMERIC FACTORY & FORMULA TYCOON"
+horizontal_alignment = 1
+
+[node name="ContinueBtn" type="Button" parent="CenterContainer/VBoxContainer"]
+custom_minimum_size = Vector2(420, 64)
+layout_mode = 2
+theme_override_font_sizes/font_size = 24
+text = "Continue"
 
 [node name="GridContainer" type="GridContainer" parent="CenterContainer/VBoxContainer"]
 layout_mode = 2
 theme_override_constants/h_separation = 20
 theme_override_constants/v_separation = 20
 columns = 2
-alignment = 1
 
 [node name="PlayBtn" type="Button" parent="CenterContainer/VBoxContainer/GridContainer"]
-custom_minimum_size = Vector2(200, 200)
+custom_minimum_size = Vector2(200, 120)
 layout_mode = 2
-theme_override_font_sizes/font_size = 32
-text = "Play"
+theme_override_font_sizes/font_size = 26
+text = "Play Tycoon"
 
 [node name="SandboxBtn" type="Button" parent="CenterContainer/VBoxContainer/GridContainer"]
-custom_minimum_size = Vector2(200, 200)
+custom_minimum_size = Vector2(200, 120)
 layout_mode = 2
-theme_override_font_sizes/font_size = 32
+theme_override_font_sizes/font_size = 26
 text = "Sandbox"
 
 [node name="SettingsBtn" type="Button" parent="CenterContainer/VBoxContainer/GridContainer"]
-custom_minimum_size = Vector2(200, 200)
+custom_minimum_size = Vector2(200, 120)
 layout_mode = 2
-theme_override_font_sizes/font_size = 32
+theme_override_font_sizes/font_size = 26
 text = "Settings"
 
 [node name="ExitBtn" type="Button" parent="CenterContainer/VBoxContainer/GridContainer"]
-custom_minimum_size = Vector2(200, 200)
+custom_minimum_size = Vector2(200, 120)
 layout_mode = 2
-theme_override_font_sizes/font_size = 32
+theme_override_font_sizes/font_size = 26
 text = "Exit"
 
+[connection signal="pressed" from="CenterContainer/VBoxContainer/ContinueBtn" to="." method="_on_continue_pressed"]
+[connection signal="pressed" from="CenterContainer/VBoxContainer/GridContainer/PlayBtn" to="." method="_on_play_pressed"]
 [connection signal="pressed" from="CenterContainer/VBoxContainer/GridContainer/SandboxBtn" to="." method="_on_sandbox_pressed"]
+[connection signal="pressed" from="CenterContainer/VBoxContainer/GridContainer/SettingsBtn" to="." method="_on_settings_pressed"]
 [connection signal="pressed" from="CenterContainer/VBoxContainer/GridContainer/ExitBtn" to="." method="_on_exit_pressed"]
