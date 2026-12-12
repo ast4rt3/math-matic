@@ -27,13 +27,14 @@ const COLOR_MUTED := Color(0.545, 0.608, 0.706, 1.0) # #8B9BB4
 var _menu_canvas: _MenuCanvas = null
 var _btn_tweens: Dictionary = {} # int (instance_id) -> Tween
 var _settings_overlay: ColorRect = null
+var _nerdy_check: CheckButton = null
 var _defense_check: CheckButton = null
 var _autosave_check: CheckButton = null
 var _reset_status_label: Label = null
 
 
 class _MenuCanvas extends Control:
-	const GLYPHS: Array[String] = ["∑", "π", "√", "∞", "φ", "∫", "3/4", "42", "ℙ", "◈", "ℚ", "∂", "∇", "λ"]
+	const GLYPHS: Array[String] = ["1", "2", "3", "+", "×", "3/4", "42", "★", "7", "12", "÷", "√", "24", "9"]
 	var _t: float = 0.0
 	var _particles: Array[Dictionary] = []
 
@@ -308,20 +309,22 @@ func _refresh_continue_button() -> void:
 	var sm := _get_save_manager()
 	if sm == null:
 		continue_btn.disabled = true
-		continue_btn.text = "Resume Atelier (No Archive)"
+		continue_btn.text = "Resume Workshop (No Save)"
 		return
 	var slot: String = sm.get_latest_save_slot()
 	if slot.is_empty():
 		continue_btn.disabled = true
-		continue_btn.text = "Resume Atelier (No Saved Archive)"
+		continue_btn.text = "Resume Workshop (No Saved Game)"
 		continue_btn.scale = Vector2.ONE
 		return
 	var meta: Dictionary = sm.get_save_meta(slot)
 	var raw_mode := str(meta.get("mode", "tycoon"))
-	var mode_tag := "FREE SANDBOX" if raw_mode == "sandbox" else "ATELIER"
+	var mode_tag := "Sandbox" if raw_mode == "sandbox" else "Workshop"
 	var cred := float(meta.get("credits", 0.0))
+	var nerdy := bool(sm.get("nerdy_mode")) if sm.get("nerdy_mode") != null else false
+	var coin_sym := "◈" if nerdy else "◉"
 	continue_btn.disabled = false
-	continue_btn.text = "Resume Atelier [%s] · ◈ %.0f (%s)" % [mode_tag, cred, slot]
+	continue_btn.text = "Resume Workshop (%s) · %s %.0f" % [mode_tag, coin_sym, cred]
 
 
 func _build_settings_modal() -> void:
@@ -338,7 +341,7 @@ func _build_settings_modal() -> void:
 	_settings_overlay.add_child(center)
 
 	var panel := PanelContainer.new()
-	panel.custom_minimum_size = Vector2(480, 0)
+	panel.custom_minimum_size = Vector2(490, 0)
 	var sb := StyleBoxFlat.new()
 	sb.bg_color = COLOR_PANEL
 	sb.border_color = COLOR_GOLD
@@ -356,7 +359,7 @@ func _build_settings_modal() -> void:
 	panel.add_child(vbox)
 
 	var header := Label.new()
-	header.text = "ATELIER SETTINGS"
+	header.text = "WORKSHOP SETTINGS"
 	header.add_theme_font_size_override("font_size", 22)
 	header.add_theme_color_override("font_color", COLOR_GOLD)
 	vbox.add_child(header)
@@ -364,14 +367,21 @@ func _build_settings_modal() -> void:
 	var sep1 := HSeparator.new()
 	vbox.add_child(sep1)
 
+	_nerdy_check = CheckButton.new()
+	_nerdy_check.text = "Nerdy Mode (Show Math Terms)"
+	_nerdy_check.tooltip_text = "Show classical math names and symbols (Primes, Proofs, Flux, Codex) alongside cozy labels."
+	_nerdy_check.add_theme_color_override("font_color", COLOR_CERULEAN)
+	_nerdy_check.toggled.connect(_on_nerdy_toggled)
+	vbox.add_child(_nerdy_check)
+
 	_defense_check = CheckButton.new()
-	_defense_check.text = "Defense Sentinels Mode (Turrets & Target Dummy)"
+	_defense_check.text = "Defense Mode (Turrets & Target Dummy)"
 	_defense_check.add_theme_color_override("font_color", COLOR_TEXT)
 	_defense_check.toggled.connect(_on_defense_toggled)
 	vbox.add_child(_defense_check)
 
 	_autosave_check = CheckButton.new()
-	_autosave_check.text = "5-Min Auto-Archive"
+	_autosave_check.text = "5-Min Auto-Save"
 	_autosave_check.add_theme_color_override("font_color", COLOR_TEXT)
 	_autosave_check.toggled.connect(_on_autosave_toggled)
 	vbox.add_child(_autosave_check)
@@ -384,8 +394,8 @@ func _build_settings_modal() -> void:
 	vbox.add_child(reset_row)
 
 	var reset_btn := Button.new()
-	reset_btn.text = "Clear Saved Ateliers"
-	reset_btn.custom_minimum_size = Vector2(180, 40)
+	reset_btn.text = "Clear Saved Workshops"
+	reset_btn.custom_minimum_size = Vector2(190, 40)
 	_apply_btn_style(reset_btn, Color(0.28, 0.11, 0.14, 0.96), Color(0.40, 0.15, 0.19, 0.98), COLOR_CRIMSON)
 	reset_btn.pressed.connect(_on_reset_saves_pressed)
 	reset_row.add_child(reset_btn)
@@ -407,6 +417,8 @@ func _build_settings_modal() -> void:
 func _open_settings_modal() -> void:
 	var sm := _get_save_manager()
 	if sm != null:
+		var nerdy := bool(sm.get("nerdy_mode")) if sm.get("nerdy_mode") != null else false
+		_nerdy_check.set_pressed_no_signal(nerdy)
 		_defense_check.set_pressed_no_signal(bool(sm.defense_mode_enabled))
 		_autosave_check.set_pressed_no_signal(bool(sm.autosave_enabled))
 	_reset_status_label.text = ""
@@ -416,6 +428,15 @@ func _open_settings_modal() -> void:
 func _close_settings_modal() -> void:
 	_settings_overlay.visible = false
 	_refresh_continue_button()
+
+
+func _on_nerdy_toggled(pressed: bool) -> void:
+	var sm := _get_save_manager()
+	if sm != null:
+		if sm.has_method("set_nerdy_mode"):
+			sm.set_nerdy_mode(pressed)
+		elif sm.get("nerdy_mode") != null:
+			sm.set("nerdy_mode", pressed)
 
 
 func _on_defense_toggled(pressed: bool) -> void:
@@ -439,7 +460,7 @@ func _on_reset_saves_pressed() -> void:
 		removed += 1
 	if sm.delete_save(sm.SLOT_AUTOSAVE):
 		removed += 1
-	_reset_status_label.text = "Cleared %d saved atelier(s)." % removed if removed > 0 else "No saved ateliers to clear."
+	_reset_status_label.text = "Cleared %d saved workshop(s)." % removed if removed > 0 else "No saved workshops to clear."
 	_refresh_continue_button()
 
 

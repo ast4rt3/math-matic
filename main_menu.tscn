@@ -50,21 +50,21 @@ horizontal_alignment = 1
 layout_mode = 2
 theme_override_colors/font_color = Color(0.956863, 0.72549, 0.258824, 1)
 theme_override_font_sizes/font_size = 15
-text = "THE ANALYTICAL FACTORY"
+text = "THE COZY NUMBER FACTORY"
 horizontal_alignment = 1
 
 [node name="Tagline" type="Label" parent="CenterContainer/CardPanel/VBoxContainer/HeaderBox"]
 layout_mode = 2
 theme_override_colors/font_color = Color(0.545098, 0.607843, 0.705882, 1)
 theme_override_font_sizes/font_size = 13
-text = "Where numbers are raw ore, and formulas are industry."
+text = "Turn simple 1s into wild contraptions — no homework required."
 horizontal_alignment = 1
 
 [node name="ContinueBtn" type="Button" parent="CenterContainer/CardPanel/VBoxContainer"]
 custom_minimum_size = Vector2(464, 58)
 layout_mode = 2
 theme_override_font_sizes/font_size = 19
-text = "Resume Atelier"
+text = "Resume Workshop"
 
 [node name="GridContainer" type="GridContainer" parent="CenterContainer/CardPanel/VBoxContainer"]
 layout_mode = 2
@@ -76,7 +76,7 @@ columns = 2
 custom_minimum_size = Vector2(224, 92)
 layout_mode = 2
 theme_override_font_sizes/font_size = 20
-text = "New Atelier (Tycoon)"
+text = "New Workshop"
 
 [node name="SandboxBtn" type="Button" parent="CenterContainer/CardPanel/VBoxContainer/GridContainer"]
 custom_minimum_size = Vector2(224, 92)
@@ -88,7 +88,7 @@ text = "Free Sandbox"
 custom_minimum_size = Vector2(224, 72)
 layout_mode = 2
 theme_override_font_sizes/font_size = 18
-text = "Atelier Settings"
+text = "Settings"
 
 [node name="ExitBtn" type="Button" parent="CenterContainer/CardPanel/VBoxContainer/GridContainer"]
 custom_minimum_size = Vector2(224, 72)

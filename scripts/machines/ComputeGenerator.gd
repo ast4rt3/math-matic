@@ -6,14 +6,14 @@ var compute_capacity: float = 40.0
 
 func _on_setup() -> void:
 	status = Status.RUNNING
-	status_message = "+%.0f Φ" % compute_capacity
+	status_message = _get_display_symbol()
 
 
 func apply_config(cfg: Dictionary) -> void:
 	if cfg.has("compute_capacity"):
 		compute_capacity = maxf(0.0, float(cfg["compute_capacity"]))
 	status = Status.RUNNING
-	status_message = "+%.0f Φ" % compute_capacity
+	status_message = _get_display_symbol()
 	_redraw_dirty = true
 
 
@@ -26,11 +26,12 @@ func get_compute_bonus() -> float:
 
 
 func _get_display_symbol() -> String:
-	return "+%.0f Φ" % compute_capacity
+	var unit := "Φ" if ThemePal.is_nerdy_mode(self) else "⚡"
+	return "+%.0f %s" % [compute_capacity, unit]
 
 
 func _get_display_subtitle() -> String:
-	return "FLUX"
+	return "FLUX" if ThemePal.is_nerdy_mode(self) else "POWER"
 
 
 func _is_visually_active() -> bool:
@@ -75,9 +76,9 @@ func _draw_machine_interior(well_rect: Rect2, accent: Color, font: Font) -> void
 	draw_circle(c, 3.0, Color(gold.r, gold.g, gold.b, 0.22 * pulse))
 	draw_circle(c, 1.4, accent.lightened(0.25))
 
-	# Clean bottom +40 Φ capacity badge
+	# Clean bottom +40 ⚡ (or +40 Φ in Nerdy Mode) capacity badge
 	if font != null:
-		var badge := "+%.0f Φ" % compute_capacity
+		var badge := _get_display_symbol()
 		_draw_centered_text(font, Vector2(well_rect.get_center().x, well_rect.end.y - 4.0), badge, 8, gold.lightened(0.18), true)
 
 

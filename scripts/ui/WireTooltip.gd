@@ -110,25 +110,26 @@ func update_inspection(info: Dictionary, screen_pos: Vector2) -> void:
 	var ips: float = float(info.get("throughput_ips", 0.0))
 	var items: Array = info.get("items", [])
 
-	var roman: String = str(["", "Mk I", "Mk II", "Mk III"][tier])
+	var nerdy := _is_nerdy_mode()
+	var tier_tag: String = str(["", "Mk I", "Mk II", "Mk III"][tier]) if nerdy else str(["", "Tier 1", "Tier 2", "Tier 3"][tier])
 	var accent := COLOR_T1
-	var type_name := "Conduit"
+	var type_name := "Conduit" if nerdy else "Basic Belt"
 	match w_type:
 		"crossing":
-			type_name = "Orthogonal Bridge"
+			type_name = "Orthogonal Bridge" if nerdy else "Belt Overpass"
 			accent = COLOR_BRIDGE
 		"junction":
-			type_name = "Branch Node"
+			type_name = "Branch Node" if nerdy else "Belt Junction"
 			accent = COLOR_BRANCH
 		_:
 			if tier == 2:
-				type_name = "Gilded Conduit"
+				type_name = "Gilded Conduit" if nerdy else "Fast Belt"
 				accent = COLOR_T2
 			elif tier == 3:
-				type_name = "Prismatic Bus"
+				type_name = "Prismatic Bus" if nerdy else "Turbo Belt"
 				accent = COLOR_T3
 			else:
-				type_name = "Conduit"
+				type_name = "Conduit" if nerdy else "Basic Belt"
 				accent = COLOR_T1
 
 	var panel_sb := _make_style(COLOR_BG, accent, 9, 1, 9)
@@ -137,7 +138,7 @@ func update_inspection(info: Dictionary, screen_pos: Vector2) -> void:
 
 	_header_label.text = type_name
 	_header_label.add_theme_color_override("font_color", accent)
-	_tier_label.text = roman
+	_tier_label.text = tier_tag
 	_tier_label.add_theme_color_override("font_color", accent)
 	_tier_pill.add_theme_stylebox_override("panel", _make_style(accent.darkened(0.78), accent, 5, 1, 3))
 
@@ -149,7 +150,7 @@ func update_inspection(info: Dictionary, screen_pos: Vector2) -> void:
 	if items.is_empty():
 		var idle_lbl := Label.new()
 		idle_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		idle_lbl.text = "Quiet — no values on conduit"
+		idle_lbl.text = "Quiet — no values on conduit" if nerdy else "Quiet — nothing riding this belt"
 		idle_lbl.add_theme_font_size_override("font_size", 11)
 		idle_lbl.add_theme_color_override("font_color", COLOR_MUTED)
 		_rows_box.add_child(idle_lbl)
@@ -168,11 +169,11 @@ func update_inspection(info: Dictionary, screen_pos: Vector2) -> void:
 			var val_col := _value_color(mv)
 			var val_str := mv.canonical_key()
 			if mv.is_error():
-				val_str = "∅ ERR"
+				val_str = "∅ ERR" if nerdy else "✨ Fizzle Scrap"
 			elif mv.is_rational():
 				val_str = "%s = %.4f" % [val_str, mv.to_float()]
 			elif mv.is_int() and mv.is_prime():
-				val_str += " ★ℙ"
+				val_str += " ★ℙ" if nerdy else " ★ Unbreakable"
 
 			var row := HBoxContainer.new()
 			row.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -192,7 +193,10 @@ func update_inspection(info: Dictionary, screen_pos: Vector2) -> void:
 
 			var meta_lbl := Label.new()
 			meta_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
-			meta_lbl.text = "%s · c=%d" % [_kind_name(mv.kind), mv.complexity]
+			if nerdy:
+				meta_lbl.text = "%s · c=%d" % [_kind_name(mv.kind, true), mv.complexity]
+			else:
+				meta_lbl.text = "%s · Steps: %d" % [_kind_name(mv.kind, false), mv.complexity]
 			meta_lbl.add_theme_font_size_override("font_size", 10)
 			meta_lbl.add_theme_color_override("font_color", COLOR_MUTED)
 			row.add_child(meta_lbl)
@@ -236,15 +240,26 @@ func _value_color(mv: MathValue) -> Color:
 	return COLOR_TEXT
 
 
-func _kind_name(k: int) -> String:
+func _kind_name(k: int, nerdy: bool = false) -> String:
 	match k:
 		MathValue.Kind.INT:
-			return "ℤ"
+			return "ℤ" if nerdy else "Whole"
 		MathValue.Kind.RATIONAL:
-			return "ℚ"
+			return "ℚ" if nerdy else "Slice"
 		MathValue.Kind.FLOAT:
-			return "ℝ"
+			return "ℝ" if nerdy else "Decimal"
 		MathValue.Kind.ERROR:
-			return "∅"
+			return "∅" if nerdy else "Scrap"
 		_:
 			return "VAL"
+
+
+func _is_nerdy_mode() -> bool:
+	if not is_inside_tree():
+		return false
+	var tree := get_tree()
+	if tree != null and tree.root != null:
+		var sm := tree.root.get_node_or_null("SaveManager")
+		if sm != null and sm.get("nerdy_mode") != null:
+			return bool(sm.get("nerdy_mode"))
+	return false

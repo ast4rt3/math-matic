@@ -45,6 +45,16 @@ const TEXT_MUTED: Color = Color("#8B9BB4")
 const TEXT_GOLD: Color = Color("#F4B942")
 
 const CATEGORY_DISPLAY_NAMES: Dictionary = {
+	"Sources": "Makers",
+	"Operators": "Machines",
+	"Routing": "Sorting",
+	"Formulas": "Recipes",
+	"Utility": "Factory",
+	"Wires": "Belts",
+	"Defense": "Defense",
+}
+
+const CATEGORY_NERDY_NAMES: Dictionary = {
 	"Sources": "Axioms",
 	"Operators": "Algebra",
 	"Routing": "Streams",
@@ -57,17 +67,17 @@ const CATEGORY_DISPLAY_NAMES: Dictionary = {
 
 static func get_category_color(cat: String) -> Color:
 	match cat:
-		"Sources", "Axioms":
+		"Sources", "Makers", "Axioms":
 			return ACCENT_SOURCES
-		"Operators", "Algebra":
+		"Operators", "Machines", "Algebra":
 			return ACCENT_OPERATORS
-		"Routing", "Streams":
+		"Routing", "Sorting", "Streams":
 			return ACCENT_ROUTING
-		"Formulas", "Synthesizers":
+		"Formulas", "Recipes", "Synthesizers":
 			return ACCENT_FORMULAS
-		"Utility", "Foundations":
+		"Utility", "Factory", "Foundations":
 			return ACCENT_UTILITY
-		"Wires", "Conduits":
+		"Wires", "Belts", "Conduits":
 			return ACCENT_WIRES
 		"Defense", "Sentinels":
 			return ACCENT_DEFENSE
@@ -75,8 +85,40 @@ static func get_category_color(cat: String) -> Color:
 			return ACCENT_DEFAULT
 
 
-static func get_category_display_name(cat: String) -> String:
+static func get_category_display_name(cat: String, nerdy: bool = false) -> String:
+	if nerdy:
+		return String(CATEGORY_NERDY_NAMES.get(cat, cat))
 	return String(CATEGORY_DISPLAY_NAMES.get(cat, cat))
+
+
+static func is_nerdy_mode(node: Node = null) -> bool:
+	var tree: SceneTree = null
+	if node != null and is_instance_valid(node) and node.is_inside_tree():
+		tree = node.get_tree()
+	else:
+		var ml := Engine.get_main_loop()
+		if ml is SceneTree:
+			tree = ml as SceneTree
+	if tree == null or tree.root == null:
+		return false
+	var sm := tree.root.get_node_or_null("SaveManager")
+	if sm == null:
+		return false
+	return bool(sm.get("nerdy_mode"))
+
+
+static func format_error_hiccup(mv: MathValue, nerdy: bool = false) -> String:
+	if mv == null:
+		return "ERR:NAN" if nerdy else "Oops! That fizzled into scrap!"
+	match mv.error_code:
+		MathValue.ErrorCode.DIV_ZERO:
+			return "ERR:DIV0 (Division by zero)" if nerdy else "Oops! Can't split into 0 piles!"
+		MathValue.ErrorCode.DOMAIN:
+			return "ERR:DOMAIN (Domain error)" if nerdy else "Can't un-square a minus… yet!"
+		MathValue.ErrorCode.OVERFLOW:
+			return "ERR:OVF (Overflow)" if nerdy else "Whoa, number got too huge!"
+		_:
+			return mv.canonical_key() if nerdy else "Oops! That fizzled into scrap!"
 
 
 static func get_status_color(status_code: int) -> Color:

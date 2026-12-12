@@ -1,8 +1,8 @@
 class_name EconomyManager
 extends Node
-## Manages Tycoon economy: Credits, Core inventory, Compute budget/efficiency,
-## Spot Market pricing with 60s oversupply saturation decay, dynamic Contracts,
-## and Standing Orders.
+## Manages Cozy Workshop economy: Coins, Delivery Hub inventory, Power budget/efficiency,
+## Spot Market pricing with 60s oversupply saturation decay, Flow Streak bonus,
+## guided starter & dynamic Orders, Forgiving Scrap Bin, and Auto-Sell Standing Orders.
 
 const _ContractData := preload("res://scripts/economy/ContractData.gd")
 const _ResearchManager := preload("res://scripts/research/ResearchManager.gd")
@@ -15,7 +15,11 @@ signal contract_completed(contract_id: String, reward: float)
 const SATURATION_WINDOW_SEC: float = 60.0
 const SATURATION_DECAY_PER_ITEM: float = 0.08
 const SATURATION_FLOOR: float = 0.10
-const ERROR_DISPOSAL_PENALTY: float = 2.0
+const ERROR_SCRAP_PAYOUT: float = 1.0
+const FLOW_WINDOW_SEC: float = 6.0
+const FLOW_MIN_DELIVERIES: int = 2
+const FLOW_MAX_DELIVERIES: int = 12
+const FLOW_MAX_BONUS: float = 0.35
 const RATE_WINDOW_SEC: float = 2.0
 const BASE_CONTRACT_SLOTS: int = 3
 
@@ -26,6 +30,7 @@ var compute_base: float = 50.0
 var compute_used: float = 0.0
 var compute_bonus: float = 0.0 # Building compute bonus (e.g. ComputeGenerator); research bonus is queried if research_manager is set.
 var sandbox_free_mode: bool = false
+var flow_streak_mult: float = 1.0
 
 var active_contracts: Array[_ContractData] = []
 var standing_orders: Array[_ContractData] = []
@@ -34,6 +39,8 @@ var sim_time: float = 0.0
 var research_manager: _ResearchManager = null
 
 var _recent_deliveries: Dictionary = {} # canonical_key: String -> Array[float] timestamps
+var _flow_delivery_times: Array[float] = []
+var _starter_orders_seeded: bool = false
 var _next_contract_seq: int = 1
 var _last_emitted_used: float = -1.0
 var _last_emitted_cap: float = -1.0
@@ -116,16 +123,34 @@ func get_saturation_multiplier(canonical_key: String) -> float:
 	return maxf(SATURATION_FLOOR, 1.0 / (1.0 + float(recent_count) * SATURATION_DECAY_PER_ITEM))
 
 
+func get_flow_streak_multiplier() -> float:
+	return flow_streak_mult
+
+
+func get_recent_flow_count() -> int:
+	return _flow_delivery_times.size()
+
+
+func get_onboarding_step() -> int:
+	if not _starter_orders_seeded:
+		return 3 if completed_contracts_count >= 3 else 0
+	var remaining_starters: int = 0
+	for c in active_contracts:
+		if c != null and not c.completed and c.id.begins_with("starter_"):
+			remaining_starters += 1
+	return clampi(3 - remaining_starters, 0, 3)
+
+
 func estimate_spot_price(val, rm: _ResearchManager = null) -> float:
 	if val == null:
 		return 0.0
 	if val.is_error():
-		return -ERROR_DISPOSAL_PENALTY
+		return ERROR_SCRAP_PAYOUT
 
 	var effective_rm: _ResearchManager = rm if rm != null else research_manager
 	var abs_v: float = absf(val.to_float())
 	if is_nan(abs_v) or is_inf(abs_v):
-		return -ERROR_DISPOSAL_PENALTY
+		return ERROR_SCRAP_PAYOUT
 
 	var log2_v: float = log(1.0 + minf(abs_v, 1e15)) / log(2.0)
 	var base: float = 1.0 + 0.5 * log2_v + 1.5 * float(maxi(0, int(val.complexity)))
@@ -140,7 +165,7 @@ func estimate_spot_price(val, rm: _ResearchManager = null) -> float:
 
 	var market_mult: float = effective_rm.get_market_price_multiplier() if effective_rm != null else 1.0
 	var sat_mult: float = get_saturation_multiplier(val.canonical_key())
-	return base * prop_mult * market_mult * sat_mult
+	return base * prop_mult * market_mult * sat_mult * flow_streak_mult
 
 
 func on_number_delivered(val, rm: _ResearchManager = null) -> Dictionary:
@@ -160,11 +185,13 @@ func on_number_delivered(val, rm: _ResearchManager = null) -> Dictionary:
 	if events != null:
 		events.number_delivered_to_core.emit(val)
 
-	# Error items incur immediate disposal penalty and never progress contracts/research.
+	# Cozy Scrap Bin: Fizzle/Error cubes still pay +1 Coin and never punish the player.
 	if val.is_error():
-		add_credits(-ERROR_DISPOSAL_PENALTY)
-		result["sold_for"] = -ERROR_DISPOSAL_PENALTY
+		add_credits(ERROR_SCRAP_PAYOUT)
+		result["sold_for"] = ERROR_SCRAP_PAYOUT
 		return result
+
+	_flow_delivery_times.append(sim_time)
 
 	var market_mult: float = effective_rm.get_market_price_multiplier() if effective_rm != null else 1.0
 	var progressed_ids: Array[String] = []
@@ -189,7 +216,7 @@ func on_number_delivered(val, rm: _ResearchManager = null) -> Dictionary:
 				_emit_contract_updated(contract.id)
 			"standing":
 				contract.current_count += 1
-				var payout: float = contract.per_item_credits * market_mult
+				var payout: float = contract.per_item_credits * market_mult * flow_streak_mult
 				add_credits(payout)
 				standing_paid += payout
 				_emit_contract_updated(contract.id)
@@ -202,7 +229,7 @@ func on_number_delivered(val, rm: _ResearchManager = null) -> Dictionary:
 			continue
 		progressed_ids.append(order.id)
 		order.current_count += 1
-		var payout: float = order.per_item_credits * market_mult
+		var payout: float = order.per_item_credits * market_mult * flow_streak_mult
 		add_credits(payout)
 		standing_paid += payout
 		_emit_contract_updated(order.id)
@@ -247,6 +274,23 @@ func tick_economy(dt: float) -> void:
 	for ek in empty_keys:
 		_recent_deliveries.erase(ek)
 
+	# Update 6s Cozy Flow Streak multiplier (up to 1.35x bonus for steady factories)
+	var flow_cutoff: float = sim_time - FLOW_WINDOW_SEC
+	var kept_flow: Array[float] = []
+	for ts in _flow_delivery_times:
+		if float(ts) >= flow_cutoff:
+			kept_flow.append(float(ts))
+	_flow_delivery_times = kept_flow
+	if _flow_delivery_times.size() <= FLOW_MIN_DELIVERIES:
+		flow_streak_mult = 1.0
+	else:
+		var flow_ratio: float = clampf(
+			float(_flow_delivery_times.size() - FLOW_MIN_DELIVERIES) / float(FLOW_MAX_DELIVERIES - FLOW_MIN_DELIVERIES),
+			0.0,
+			1.0
+		)
+		flow_streak_mult = 1.0 + FLOW_MAX_BONUS * flow_ratio
+
 	# Update sustained-rate contracts
 	var rate_cutoff: float = sim_time - RATE_WINDOW_SEC
 	for contract in active_contracts:
@@ -280,16 +324,121 @@ func tick_economy(dt: float) -> void:
 	ensure_contracts_filled()
 
 
+func get_max_unlocked_contract_tier() -> int:
+	if research_manager == null:
+		return 5
+	if bool(research_manager.get("sandbox_unlocked")):
+		return 5
+	var max_tier: int = 1
+	if research_manager.is_building_unlocked(&"multiplier"):
+		max_tier = 2
+	if research_manager.is_building_unlocked(&"divider") or (max_tier >= 2 and research_manager.is_tech_unlocked(&"t2_conduits")):
+		max_tier = 3
+	if research_manager.is_building_unlocked(&"seq_generator") or research_manager.is_building_unlocked(&"power_op"):
+		max_tier = 4
+	if research_manager.is_tech_unlocked(&"t4_formula_3") or research_manager.is_tech_unlocked(&"t4_quantum_bus"):
+		max_tier = 5
+	return max_tier
+
+
+func is_contract_achievable(c: _ContractData) -> bool:
+	if c == null or research_manager == null:
+		return true
+	if bool(research_manager.get("sandbox_unlocked")):
+		return true
+
+	var has_mul: bool = research_manager.is_building_unlocked(&"multiplier")
+	var has_div: bool = research_manager.is_building_unlocked(&"divider")
+	var has_seq: bool = research_manager.is_building_unlocked(&"seq_generator")
+	var has_pow: bool = research_manager.is_building_unlocked(&"power_op")
+	var has_split: bool = research_manager.is_building_unlocked(&"splitter")
+	var has_conduits2: bool = research_manager.is_tech_unlocked(&"t2_conduits")
+
+	var m_type: String = str(c.matcher.get("matcher", "exact"))
+	var min_v: int = int(c.matcher.get("min", 0))
+	var tgt: String = str(c.matcher.get("target", ""))
+
+	if m_type == "rational":
+		return has_div
+	if m_type == "exact" and tgt.contains("/"):
+		return has_div
+	if m_type == "exact" and tgt.is_valid_int():
+		var iv: int = int(tgt)
+		if iv >= 100:
+			return has_mul and (has_pow or has_conduits2)
+		if iv >= 10:
+			return has_mul
+	if m_type == "prime_gt":
+		if min_v >= 100:
+			return has_seq or (has_mul and has_pow)
+		if min_v >= 50:
+			return has_seq or (has_mul and has_conduits2)
+		if min_v >= 10:
+			return has_mul or has_seq
+	if m_type == "square":
+		if min_v >= 64:
+			return has_pow or (has_mul and has_conduits2)
+	if m_type == "int_gt" and min_v >= 50:
+		return has_mul
+	if c.kind == "rate":
+		if c.target_rate >= 2.0:
+			return has_mul and (has_split or has_conduits2)
+		if c.target_rate >= 1.5:
+			return has_mul or has_split
+	return true
+
+
+func sanitize_unachievable_contracts() -> void:
+	if research_manager == null or active_contracts.is_empty():
+		return
+	var unlocked_cap: int = get_max_unlocked_contract_tier()
+	var prog_tier: int = clampi(1 + int(completed_contracts_count / 3), 1, 5)
+	var tier: int = mini(prog_tier, unlocked_cap)
+	for i in range(active_contracts.size()):
+		var c: _ContractData = active_contracts[i]
+		if c != null and c.current_count == 0 and c.sustain_elapsed <= 0.0 and not is_contract_achievable(c):
+			active_contracts[i] = _generate_achievable_contract(tier)
+			_emit_contract_updated(active_contracts[i].id)
+
+
 func ensure_contracts_filled() -> void:
 	var target_slots: int = get_max_contract_slots()
+	if not _starter_orders_seeded and not sandbox_free_mode and completed_contracts_count == 0 and active_contracts.is_empty() and _next_contract_seq == 1:
+		_seed_starter_orders()
+
+	sanitize_unachievable_contracts()
+
+	var unlocked_cap: int = get_max_unlocked_contract_tier()
 	while active_contracts.size() < target_slots:
-		var tier: int = clampi(1 + int(completed_contracts_count / 3), 1, 5)
-		var next_contract: _ContractData = _generate_contract(tier)
+		var prog_tier: int = clampi(1 + int(completed_contracts_count / 3), 1, 5)
+		var tier: int = mini(prog_tier, unlocked_cap)
+		var next_contract: _ContractData = _generate_achievable_contract(tier)
 		active_contracts.append(next_contract)
 		_emit_contract_updated(next_contract.id)
 
 	if research_manager != null and research_manager.has_standing_orders() and standing_orders.is_empty():
 		_populate_default_standing_orders()
+
+
+func _generate_achievable_contract(max_tier: int) -> _ContractData:
+	var existing_titles: Dictionary = {}
+	for existing in active_contracts:
+		if existing != null:
+			existing_titles[existing.title] = true
+
+	# Try requested tier first, then step down to tier 1 if needed, avoiding impossible or duplicate orders
+	for try_tier in range(max_tier, 0, -1):
+		for _attempt in range(4):
+			var cand: _ContractData = _generate_contract(try_tier)
+			if is_contract_achievable(cand) and not existing_titles.has(cand.title):
+				return cand
+	# Fallback: allow duplicate title if every achievable variant is already active
+	for try_tier in range(max_tier, 0, -1):
+		for _attempt in range(4):
+			var cand2: _ContractData = _generate_contract(try_tier)
+			if is_contract_achievable(cand2):
+				return cand2
+	return _generate_contract(1)
 
 
 func add_contract(contract: _ContractData) -> void:
@@ -323,6 +472,7 @@ func serialize() -> Dictionary:
 		"completed_contracts_count": completed_contracts_count,
 		"sim_time": sim_time,
 		"next_contract_seq": _next_contract_seq,
+		"starter_orders_seeded": _starter_orders_seeded,
 		"active_contracts": serialized_contracts,
 		"standing_orders": serialized_standing,
 	}
@@ -341,6 +491,8 @@ func deserialize(data: Dictionary) -> void:
 	sim_time = float(data.get("sim_time", 0.0))
 	_next_contract_seq = maxi(1, int(data.get("next_contract_seq", 1)))
 	_recent_deliveries.clear()
+	_flow_delivery_times.clear()
+	flow_streak_mult = 1.0
 
 	active_contracts.clear()
 	var saved_contracts = data.get("active_contracts", [])
@@ -356,8 +508,11 @@ func deserialize(data: Dictionary) -> void:
 			if entry is Dictionary:
 				standing_orders.append(_ContractData.from_dict(entry))
 
+	_starter_orders_seeded = bool(data.get("starter_orders_seeded", not active_contracts.is_empty() or completed_contracts_count > 0 or _next_contract_seq > 1))
 	_last_emitted_used = -1.0
 	_last_emitted_cap = -1.0
+	if research_manager != null:
+		sanitize_unachievable_contracts()
 
 
 func _record_spot_delivery(canonical_key: String) -> void:
@@ -377,16 +532,65 @@ func _complete_contract(contract: _ContractData) -> void:
 	var events := _get_events()
 	if events != null:
 		events.contract_completed.emit(contract.id, contract.reward_credits)
+		if contract.id.begins_with("starter_"):
+			events.onboarding_step_changed.emit(get_onboarding_step())
 		if events.has_method("post_notification"):
 			var label: String = contract.title if not contract.title.is_empty() else contract.id
-			events.post_notification("Commission Proved: %s (+◈ %.0f)" % [label, contract.reward_credits], "success")
+			events.post_notification("Order Complete: %s (+◉ %.0f)" % [label, contract.reward_credits], "success")
+
+
+func _seed_starter_orders() -> void:
+	_starter_orders_seeded = true
+
+	var o1 := _ContractData.new()
+	o1.id = "starter_1"
+	o1.title = "Warm-Up: Ship 2s"
+	o1.description = "Connect Number Taps into an Adder to deliver 8× 2 to the Delivery Hub."
+	o1.kind = "quota"
+	o1.tier = 1
+	o1.matcher = {"matcher": "exact", "target": "2"}
+	o1.target_count = 8
+	o1.reward_credits = 35.0
+	o1.window_start_time = sim_time
+	active_contracts.append(o1)
+	_emit_contract_updated(o1.id)
+
+	var o2 := _ContractData.new()
+	o2.id = "starter_2"
+	o2.title = "Double Trouble: Ship 4s"
+	o2.description = "Combine 2s or unlock Multiplier in ★ Upgrades to ship 12× 4."
+	o2.kind = "quota"
+	o2.tier = 1
+	o2.matcher = {"matcher": "exact", "target": "4"}
+	o2.target_count = 12
+	o2.reward_credits = 55.0
+	o2.window_start_time = sim_time
+	active_contracts.append(o2)
+	_emit_contract_updated(o2.id)
+
+	var o3 := _ContractData.new()
+	o3.id = "starter_3"
+	o3.title = "Tidy Mix: Ship 6s"
+	o3.description = "Deliver 15× 6 — wrong numbers still pay 1 Coin in the Scrap Bin!"
+	o3.kind = "quota"
+	o3.tier = 1
+	o3.matcher = {"matcher": "exact", "target": "6"}
+	o3.target_count = 15
+	o3.reward_credits = 75.0
+	o3.window_start_time = sim_time
+	active_contracts.append(o3)
+	_emit_contract_updated(o3.id)
+
+	var events := _get_events()
+	if events != null:
+		events.onboarding_step_changed.emit(0)
 
 
 func _populate_default_standing_orders() -> void:
 	var s1 := _ContractData.new()
 	s1.id = "standing_primes"
-	s1.title = "Standing Proof: Primes (ℙ > 10)"
-	s1.description = "Perpetual Proof Exchange demand for primes > 10 (immune to saturation)."
+	s1.title = "Auto-Sell: Unbreakable Gems (> 10)"
+	s1.description = "Always-open market buying unbreakable numbers bigger than 10 at steady Coin prices."
 	s1.kind = "standing"
 	s1.tier = 3
 	s1.matcher = {"matcher": "prime_gt", "min": 10}
@@ -395,8 +599,8 @@ func _populate_default_standing_orders() -> void:
 
 	var s2 := _ContractData.new()
 	s2.id = "standing_fractions"
-	s2.title = "Standing Proof: Exact Fractions (ℚ)"
-	s2.description = "Perpetual Proof Exchange demand for exact rational fractions (immune to saturation)."
+	s2.title = "Auto-Sell: Any Fraction"
+	s2.description = "Always-open market buying exact sliced fractions at steady Coin prices."
 	s2.kind = "standing"
 	s2.tier = 3
 	s2.matcher = {"matcher": "rational"}
@@ -418,16 +622,16 @@ func _generate_contract(tier: int) -> _ContractData:
 		1:
 			var targets: Array[String] = ["2", "3", "4", "6"]
 			var titles: Array[String] = [
-				"Axiom Study: 2",
-				"Triad Synthesis: 3",
-				"Square Seed: 4",
-				"Perfect Composite: 6",
+				"Workshop Order: 2s",
+				"Triple Treat: 3s",
+				"Square Batch: 4s",
+				"Six-Pack Order: 6s",
 			]
 			var descs: Array[String] = [
-				"Synthesize 15 × 2 from starter unity axioms.",
-				"Deliver 20 × 3 to calibrate early arithmetic streams.",
-				"Combine axioms to prove 25 × 4 at the Origin Nexus.",
-				"Deliver 30 × 6 — the smallest perfect number.",
+				"Combine Number Taps to deliver 15 × 2 to the Delivery Hub.",
+				"Mix and ship 20 × 3 to keep your belts humming.",
+				"Bundle up 25 × 4 for a cozy Coin bonus.",
+				"Deliver 30 × 6 — a tidy workshop favorite.",
 			]
 			var tgt: String = targets[variant]
 			c.kind = "quota"
@@ -442,120 +646,120 @@ func _generate_contract(tier: int) -> _ContractData:
 				c.matcher = {"matcher": "exact", "target": "12"}
 				c.target_count = 30
 				c.reward_credits = 150.0
-				c.title = "Composite Study: 12"
-				c.description = "Synthesize 30 × 12 for the Academy's composite ledger."
+				c.title = "Dozen Box: 12s"
+				c.description = "Craft and deliver 30 × 12 for the town bakery."
 			elif variant == 1:
 				c.kind = "predicate"
 				c.matcher = {"matcher": "even", "min": 4}
 				c.target_count = 35
 				c.reward_credits = 160.0
-				c.title = "Parity Verification"
-				c.description = "Deliver 35 even integers > 4 (6, 8, 10…) to verify parity."
+				c.title = "Even Flow (> 4)"
+				c.description = "Deliver 35 even numbers bigger than 4 (6, 8, 10…)."
 			elif variant == 2:
 				c.kind = "rate"
 				c.matcher = {"matcher": "exact", "target": "8"}
 				c.target_rate = 1.5
 				c.sustain_seconds = 10.0
 				c.reward_credits = 190.0
-				c.title = "Sustained Flux Proof: 8"
-				c.description = "Maintain ≥ 1.5/s of 8 into the Origin Nexus for 10s."
+				c.title = "Steady Flow: 8"
+				c.description = "Keep at least 1.5/s of 8 flowing into the Delivery Hub for 10s."
 			else:
 				c.kind = "predicate"
 				c.matcher = {"matcher": "square", "min": 1}
 				c.target_count = 25
 				c.reward_credits = 180.0
-				c.title = "Quadratic Lattice"
-				c.description = "Deliver 25 perfect squares > 1 (4, 9, 16, 25…)."
+				c.title = "Tidy Squares (> 1)"
+				c.description = "Deliver 25 square numbers bigger than 1 (4, 9, 16, 25…)."
 		3:
 			if variant == 0:
 				c.kind = "predicate"
 				c.matcher = {"matcher": "prime_gt", "min": 10}
 				c.target_count = 30
 				c.reward_credits = 360.0
-				c.title = "Prime Census (ℙ > 10)"
-				c.description = "Deliver 30 prime numbers > 10 for the prime registry."
+				c.title = "Unbreakable Gems (> 10)"
+				c.description = "Deliver 30 unbreakable numbers bigger than 10 (11, 13, 17…)."
 			elif variant == 1:
 				c.kind = "predicate"
 				c.matcher = {"matcher": "rational"}
 				c.target_count = 40
 				c.reward_credits = 340.0
-				c.title = "Rational Precision (ℚ)"
-				c.description = "Synthesize 40 exact non-integer fractions ∈ ℚ."
+				c.title = "Sweet Slices: Exact Fractions"
+				c.description = "Slice and deliver 40 exact fractions (like 1/2 or 3/4)."
 			elif variant == 2:
 				c.kind = "rate"
 				c.matcher = {"matcher": "exact", "target": "24"}
 				c.target_rate = 2.0
 				c.sustain_seconds = 12.0
 				c.reward_credits = 420.0
-				c.title = "Sustained Flux Proof: 24"
-				c.description = "Sustain ≥ 2.0/s of 4! (24) continuously for 12s."
+				c.title = "Steady Flow: 24"
+				c.description = "Keep at least 2.0/s of 24 flowing steadily for 12s."
 			else:
 				c.kind = "quota"
 				c.matcher = {"matcher": "exact", "target": "3/4"}
 				c.target_count = 35
 				c.reward_credits = 380.0
-				c.title = "Harmonic Ratio: 3/4"
-				c.description = "Deliver 35 × 3/4 in exact rational form."
+				c.title = "Quarter-Pie Order: 3/4"
+				c.description = "Deliver 35 × 3/4 as exact sliced fractions."
 		4:
 			if variant == 0:
 				c.kind = "predicate"
 				c.matcher = {"matcher": "prime_gt", "min": 50}
 				c.target_count = 40
 				c.reward_credits = 780.0
-				c.title = "Deep Prime Survey (ℙ > 50)"
-				c.description = "Prove 40 high-order primes > 50 for the Exchange."
+				c.title = "Rare Gems (> 50)"
+				c.description = "Deliver 40 unbreakable numbers bigger than 50."
 			elif variant == 1:
 				c.kind = "quota"
 				c.matcher = {"matcher": "exact", "target": "144"}
 				c.target_count = 50
 				c.reward_credits = 720.0
-				c.title = "Gross Square: 12²"
-				c.description = "Deliver 50 × 144 (12²) to fulfill a guild commission."
+				c.title = "Grand Dozen: 144"
+				c.description = "Craft and deliver 50 × 144 (12 × 12) for the big market."
 			elif variant == 2:
 				c.kind = "rate"
 				c.matcher = {"matcher": "prime_gt", "min": 10}
 				c.target_rate = 2.5
 				c.sustain_seconds = 15.0
 				c.reward_credits = 900.0
-				c.title = "Prime Flux Proof (ℙ > 10)"
-				c.description = "Sustain ≥ 2.5/s of primes > 10 for 15s."
+				c.title = "Gem Rush (> 10)"
+				c.description = "Keep at least 2.5/s of unbreakable numbers bigger than 10 flowing for 15s."
 			else:
 				c.kind = "predicate"
 				c.matcher = {"matcher": "int_gt", "min": 100}
 				c.target_count = 60
 				c.reward_credits = 680.0
-				c.title = "Centurion Bound (> 100)"
-				c.description = "Deliver 60 integers strictly greater than 100."
+				c.title = "Big Haul (> 100)"
+				c.description = "Deliver 60 whole numbers bigger than 100."
 		_:
 			if variant == 0:
 				c.kind = "predicate"
 				c.matcher = {"matcher": "prime_gt", "min": 100}
 				c.target_count = 60
 				c.reward_credits = 1500.0
-				c.title = "Cryptographic Primes (ℙ > 100)"
-				c.description = "Prove 60 primes > 100 for sovereign cipher keys."
+				c.title = "Vault Gems (> 100)"
+				c.description = "Deliver 60 unbreakable numbers bigger than 100 for vault keys."
 			elif variant == 1:
 				c.kind = "rate"
 				c.matcher = {"matcher": "rational"}
 				c.target_rate = 4.0
 				c.sustain_seconds = 15.0
 				c.reward_credits = 1600.0
-				c.title = "Continuum Flux (ℚ)"
-				c.description = "Sustain ≥ 4.0/s of exact rational fractions for 15s."
+				c.title = "Slice Express"
+				c.description = "Keep at least 4.0/s of exact fractions flowing for 15s."
 			elif variant == 2:
 				c.kind = "predicate"
 				c.matcher = {"matcher": "square", "min": 64}
 				c.target_count = 50
 				c.reward_credits = 1400.0
-				c.title = "High-Order Squares (> 8²)"
-				c.description = "Deliver 50 perfect squares strictly greater than 64."
+				c.title = "Giant Squares (> 64)"
+				c.description = "Deliver 50 square numbers bigger than 64 (81, 100, 121…)."
 			else:
 				c.kind = "quota"
 				c.matcher = {"matcher": "exact", "target": "256"}
 				c.target_count = 80
 				c.reward_credits = 1350.0
-				c.title = "Binary Octave: 2⁸"
-				c.description = "Fulfill 80 × 256 (2⁸) at full workshop throughput."
+				c.title = "Power Pack: 256"
+				c.description = "Deliver 80 × 256 at full workshop speed."
 
 	return c
 

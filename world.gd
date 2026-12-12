@@ -31,10 +31,12 @@ var wire_system: Node2D
 var building_system: BuildingSystem
 var economy_manager: EconomyManager
 var research_manager: ResearchManager
+var field_guide: FieldGuideManager
 
 var hud: TycoonHUD
 var inspector: BuildingInspector
 var tech_modal: TechTreeModal
+var field_guide_modal: FieldGuideModal
 var wire_tooltip: WireTooltip
 var _overlay_layer: CanvasLayer
 var _modal_layer: CanvasLayer
@@ -239,11 +241,21 @@ class _FloatingPopups extends Node2D:
 	func spawn(world_pos: Vector2, text: String, color: Color, duration: float = 1.45, font_size: int = 12) -> void:
 		if _popups.size() >= MAX_POPUPS:
 			_popups.remove_at(0)
-		var jitter_x := randf_range(-26.0, 26.0)
-		var jitter_y := randf_range(-12.0, 8.0)
+		var jitter_x := randf_range(-28.0, 28.0)
+		var spawn_pos := world_pos + Vector2(jitter_x, randf_range(-10.0, 6.0))
+		# Avoid overlapping vertical stacks by pushing upward past nearby active popups
+		for _pass in range(4):
+			var bumped := false
+			for existing in _popups:
+				var ep: Vector2 = existing["pos"]
+				if absf(ep.x - spawn_pos.x) < 58.0 and absf(ep.y - spawn_pos.y) < 18.0:
+					spawn_pos.y -= 18.0
+					bumped = true
+			if not bumped:
+				break
 		_popups.append({
-			"pos": world_pos + Vector2(jitter_x, jitter_y),
-			"vel": Vector2(randf_range(-6.0, 6.0), -28.0),
+			"pos": spawn_pos,
+			"vel": Vector2(randf_range(-5.0, 5.0), -26.0),
 			"text": text,
 			"color": color,
 			"age": 0.0,
@@ -445,10 +457,15 @@ func _init_subsystems() -> void:
 	economy_manager.research_manager = research_manager
 	add_child(economy_manager)
 
+	field_guide = FieldGuideManager.new()
+	field_guide.name = "FieldGuideManager"
+	add_child(field_guide)
+
 	building_system = BuildingSystem.new()
 	building_system.name = "BuildingSystem"
 	building_system.grid_system = grid_system
 	building_system.wire_system = wire_system
+	building_system.field_guide = field_guide
 	building_system.set_managers(economy_manager, research_manager)
 	add_child(building_system)
 
@@ -526,12 +543,18 @@ func _init_ui() -> void:
 	_modal_layer.add_child(tech_modal)
 	tech_modal.setup(economy_manager, research_manager)
 
+	field_guide_modal = FieldGuideModal.new()
+	_modal_layer.add_child(field_guide_modal)
+	field_guide_modal.setup(field_guide)
+
 	# Connect HUD actions
 	hud.building_tool_selected.connect(_on_select_building_tool)
 	hud.wire_tool_selected.connect(_on_select_wire_tool)
 	hud.delete_tool_selected.connect(_on_select_delete_tool)
 	hud.speed_selected.connect(set_game_speed)
-	hud.tech_tree_requested.connect(func(): tech_modal.toggle_modal())
+	hud.tech_tree_requested.connect(_toggle_tech_modal)
+	hud.field_guide_requested.connect(_toggle_field_guide_modal)
+	hud.pack_line_requested.connect(pack_selected_chain_into_recipe_box)
 	hud.blueprint_copy_requested.connect(copy_selected_blueprint)
 	hud.blueprint_paste_requested.connect(paste_blueprint)
 	hud.save_requested.connect(func(): save_to_slot("slot_1", false))
@@ -554,6 +577,10 @@ func _init_ui() -> void:
 		events.tech_unlocked.connect(_on_world_tech_unlocked)
 		events.number_delivered_to_core.connect(_on_number_delivered_popup)
 		events.contract_completed.connect(_on_contract_completed_popup)
+		if events.has_signal("nerdy_mode_changed"):
+			events.connect("nerdy_mode_changed", _on_nerdy_mode_changed)
+		if events.has_signal("aha_sticker_unlocked"):
+			events.connect("aha_sticker_unlocked", _on_aha_sticker_popup)
 
 
 func _init_session() -> void:
@@ -584,16 +611,17 @@ func _init_session() -> void:
 			camera.zoom = Vector2.ONE
 			target_zoom = Vector2.ONE
 
+	hud.set_field_guide(field_guide)
 	hud.setup(economy_manager, research_manager, game_mode, defense_mode_enabled)
 	_sync_compute_budget()
 	set_game_speed(sim_clock.game_speed)
 
 	if loaded:
-		_post_toast("Restored atelier archive '%s'" % load_slot, "success")
+		_post_toast("Restored workshop save '%s'" % load_slot, "success")
 	elif game_mode == "sandbox":
-		_post_toast("Free Sandbox: All Theorems Unlocked & Free Construction", "info")
+		_post_toast("Free Sandbox: Everything Unlocked & Free Building!", "info")
 	else:
-		_post_toast("Atelier Active: Draw Axioms & Conduit into the Origin Nexus!", "info")
+		_post_toast("Workshop Open! Connect Number Taps & Belts to your Delivery Hub!", "info")
 
 
 func _ensure_core_placed() -> void:
@@ -637,35 +665,82 @@ func _get_nexus_popup_anchor() -> Vector2:
 	return Vector2(0.0, -36.0)
 
 
+func _on_nerdy_mode_changed(_enabled: bool) -> void:
+	if building_system != null:
+		for b in building_system.buildings_by_id.values():
+			if is_instance_valid(b):
+				b.queue_redraw()
+
+
+func _toggle_tech_modal() -> void:
+	if field_guide_modal != null and field_guide_modal.visible:
+		field_guide_modal.close_modal()
+	if tech_modal != null:
+		tech_modal.toggle_modal()
+
+
+func _toggle_field_guide_modal() -> void:
+	if tech_modal != null and tech_modal.visible:
+		tech_modal.close_modal()
+	if field_guide_modal != null:
+		field_guide_modal.toggle_modal()
+
+
+func _is_any_modal_open() -> bool:
+	return (tech_modal != null and tech_modal.visible) or (field_guide_modal != null and field_guide_modal.visible)
+
+
+func _is_nerdy_mode() -> bool:
+	var sm := _get_save_manager()
+	if sm != null and sm.get("nerdy_mode") != null:
+		return bool(sm.get("nerdy_mode"))
+	return false
+
+
 func _on_number_delivered_popup(value) -> void:
+	if field_guide != null and value != null:
+		field_guide.on_number_delivered(value)
 	if _floating_popups == null or value == null or not (value is MathValue):
 		return
 	var mv: MathValue = value as MathValue
 	var anchor := _get_nexus_popup_anchor()
+	var nerdy := _is_nerdy_mode()
+	var coin_sym := "◈" if nerdy else "◉"
 	if mv.is_error():
 		if _popup_cooldown <= 0.0:
 			_popup_cooldown = 0.4
-			_floating_popups.spawn(anchor, "∅ −◈2", Color(0.973, 0.443, 0.443), 1.35, 11)
+			var err_txt := "∅ +◈1" if nerdy else "✨ Scrap Bin +◉1"
+			_floating_popups.spawn(anchor, err_txt, Color(0.984, 0.749, 0.141), 1.35, 11)
 		return
 	if mv.is_int() and mv.is_prime():
 		if _popup_cooldown <= 0.15:
 			_popup_cooldown = 0.28
-			_floating_popups.spawn(anchor, "★ ℙ %s" % mv.canonical_key(), Color(0.957, 0.725, 0.259), 1.5, 12)
+			var prime_txt := ("★ ℙ %s" % mv.canonical_key()) if nerdy else ("★ Unbreakable! %s" % mv.canonical_key())
+			_floating_popups.spawn(anchor, prime_txt, Color(0.957, 0.725, 0.259), 1.5, 12)
 		return
 	if mv.is_rational():
 		if _popup_cooldown <= 0.0:
 			_popup_cooldown = 0.35
-			_floating_popups.spawn(anchor, "ℚ %s" % mv.canonical_key(), Color(0.180, 0.769, 0.714), 1.4, 11)
+			var rat_txt := ("ℚ %s" % mv.canonical_key()) if nerdy else ("%s +%s" % [coin_sym, mv.canonical_key()])
+			_floating_popups.spawn(anchor, rat_txt, Color(0.180, 0.769, 0.714), 1.4, 11)
 		return
 	if (mv.complexity >= 2 or absf(mv.to_float()) >= 10.0) and _popup_cooldown <= 0.0:
 		_popup_cooldown = 0.45
-		_floating_popups.spawn(anchor, "◈ %s" % mv.canonical_key(), Color(0.298, 0.788, 0.941), 1.35, 11)
+		_floating_popups.spawn(anchor, "%s +%s" % [coin_sym, mv.canonical_key()], Color(0.298, 0.788, 0.941), 1.35, 11)
 
 
 func _on_contract_completed_popup(_contract_id: String, reward: float) -> void:
 	if _floating_popups == null:
 		return
-	_floating_popups.spawn(_get_nexus_popup_anchor() + Vector2(0.0, -14.0), "✓ Commission +◈%.0f" % reward, Color(0.957, 0.725, 0.259), 2.0, 13)
+	var nerdy := _is_nerdy_mode()
+	var txt := ("✓ Commission +◈%.0f" % reward) if nerdy else ("✓ Order +◉%.0f" % reward)
+	_floating_popups.spawn(_get_nexus_popup_anchor() + Vector2(0.0, -14.0), txt, Color(0.957, 0.725, 0.259), 2.0, 13)
+
+
+func _on_aha_sticker_popup(_id: StringName, title: String, _math_name: String, _blurb: String) -> void:
+	if _floating_popups == null:
+		return
+	_floating_popups.spawn(_get_nexus_popup_anchor() + Vector2(0.0, -28.0), "💡 Aha! %s" % title, Color(0.957, 0.725, 0.259), 2.4, 13)
 
 
 func _on_world_tech_unlocked(tech_id: StringName) -> void:
@@ -677,7 +752,8 @@ func _on_world_tech_unlocked(tech_id: StringName) -> void:
 		var tn := research_manager.get_tech(tech_id)
 		if tn != null:
 			title = tn.title
-	_floating_popups.spawn(_get_nexus_popup_anchor() + Vector2(0.0, -24.0), "★ Proved: %s" % title, Color(0.702, 0.533, 1.0), 2.3, 13)
+	var verb := "Proved" if _is_nerdy_mode() else "Unlocked"
+	_floating_popups.spawn(_get_nexus_popup_anchor() + Vector2(0.0, -24.0), "★ %s: %s" % [verb, title], Color(0.702, 0.533, 1.0), 2.3, 13)
 
 
 func _process(delta: float) -> void:
@@ -697,7 +773,7 @@ func _update_camera(delta: float) -> void:
 	if camera == null:
 		return
 
-	var modal_open := tech_modal != null and tech_modal.visible
+	var modal_open := _is_any_modal_open()
 	var typing := _is_text_input_focused()
 
 	if not modal_open and not typing:
@@ -771,7 +847,7 @@ func _update_autosave(delta: float) -> void:
 
 
 func _update_hover_and_ghost() -> void:
-	var modal_open := tech_modal != null and tech_modal.visible
+	var modal_open := _is_any_modal_open()
 	if modal_open:
 		_ghost_overlay.visible = false
 		wire_tooltip.hide_tooltip()
@@ -875,12 +951,20 @@ func _input(event: InputEvent) -> void:
 				paste_blueprint()
 				get_viewport().set_input_as_handled()
 				return
+			elif event.keycode == KEY_P and not _is_text_input_focused():
+				pack_selected_chain_into_recipe_box()
+				get_viewport().set_input_as_handled()
+				return
 
 		if event.keycode == KEY_ESCAPE:
 			if _is_text_input_focused():
 				var fo := get_viewport().gui_get_focus_owner()
 				if fo != null:
 					fo.release_focus()
+				get_viewport().set_input_as_handled()
+				return
+			if field_guide_modal != null and field_guide_modal.visible:
+				field_guide_modal.close_modal()
 				get_viewport().set_input_as_handled()
 				return
 			if tech_modal != null and tech_modal.visible:
@@ -898,6 +982,11 @@ func _input(event: InputEvent) -> void:
 
 
 func _unhandled_input(event: InputEvent) -> void:
+	if field_guide_modal != null and field_guide_modal.visible:
+		if event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_G:
+			field_guide_modal.close_modal()
+			get_viewport().set_input_as_handled()
+		return
 	if tech_modal != null and tech_modal.visible:
 		if event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_T:
 			tech_modal.close_modal()
@@ -932,7 +1021,10 @@ func _unhandled_input(event: InputEvent) -> void:
 				set_game_speed(4.0)
 				return
 			KEY_T:
-				tech_modal.toggle_modal()
+				_toggle_tech_modal()
+				return
+			KEY_G:
+				_toggle_field_guide_modal()
 				return
 			KEY_W:
 				if not Input.is_key_pressed(KEY_SHIFT):
@@ -942,7 +1034,7 @@ func _unhandled_input(event: InputEvent) -> void:
 				if research_manager.is_building_unlocked(&"crossing") or research_manager.sandbox_unlocked:
 					_on_select_wire_tool("crossing", 1)
 				else:
-					_post_toast("Prove 'Stream Topology' in the Codex [T] for Orthogonal Bridges", "warning")
+					_post_toast("Unlock Belt Overpasses in Upgrades [T]", "warning")
 				return
 			KEY_DELETE:
 				_on_select_delete_tool()
@@ -1087,7 +1179,9 @@ func _try_place_active_building(world_pos: Vector2) -> void:
 		_post_toast("Cannot place here: blocked or out of bounds", "warning")
 		return
 	if not economy_manager.can_afford(placing_def.build_cost_credits):
-		_post_toast("Need ◈ %.0f Proofs to construct %s" % [placing_def.build_cost_credits, placing_def.display_name], "warning")
+		var coin_sym := "◈" if _is_nerdy_mode() else "◉"
+		var unit := "Proofs" if _is_nerdy_mode() else "Coins"
+		_post_toast("Need %s %.0f %s to build %s" % [coin_sym, placing_def.build_cost_credits, unit, placing_def.display_name], "warning")
 		return
 
 	var placed := building_system.place_building(placing_def, origin, placing_rot)
@@ -1134,7 +1228,7 @@ func _demolish_building(b: BuildingBase) -> void:
 	if b == null or not is_instance_valid(b) or b.definition == null:
 		return
 	if b.definition.id == &"core":
-		_post_toast("Origin Nexus cannot be dismantled", "warning")
+		_post_toast("Delivery Hub cannot be removed", "warning")
 		return
 	var refund := b.definition.build_cost_credits * b.definition.refund_ratio
 	var was_selected := (selected_building == b)
@@ -1299,6 +1393,23 @@ func copy_selected_blueprint() -> void:
 			"expression": fm.expression,
 			"error_policy": fm.error_policy,
 		}
+	elif selected_building is StreamMachine:
+		var stm := selected_building as StreamMachine
+		cfg = {
+			"stream_mode": stm.stream_mode,
+			"window": stm.window,
+			"seed_value": stm.seed_value,
+		}
+	elif selected_building is MatrixBlenderMachine:
+		var mb := selected_building as MatrixBlenderMachine
+		cfg = {
+			"blender_mode": mb.blender_mode,
+			"m00": mb.m00,
+			"m01": mb.m01,
+			"m10": mb.m10,
+			"m11": mb.m11,
+			"modulus": mb.modulus,
+		}
 	elif selected_building is ComputeGenerator:
 		cfg = {"compute_capacity": (selected_building as ComputeGenerator).compute_capacity}
 
@@ -1310,6 +1421,215 @@ func copy_selected_blueprint() -> void:
 	}
 	hud.set_blueprint_available(true, selected_building.definition.display_name)
 	_post_toast("Copied blueprint: %s" % selected_building.definition.display_name, "info")
+
+
+func pack_selected_chain_into_recipe_box() -> void:
+	if selected_building == null or not is_instance_valid(selected_building) or not (selected_building is OperatorMachine):
+		_post_toast("Select an Adder, Multiplier, Divider, or Power machine first to Pack it!", "warning")
+		return
+
+	var target_op := selected_building as OperatorMachine
+	var supported_ops := ["ADD", "SUB", "MUL", "DIV", "POW", "MOD", "NEG", "SQRT", "GCD"]
+	if not (target_op.op in supported_ops):
+		_post_toast("This machine can't be packed into a Recipe Box yet.", "warning")
+		return
+
+	var mk1_unlocked := research_manager.sandbox_unlocked or research_manager.is_building_unlocked(&"formula_mk1") or research_manager.is_tech_unlocked(&"t2_formula_1")
+	if not mk1_unlocked:
+		_post_toast("Unlock 'Mini Recipe Box' in Upgrades [T] to pack machine chains!", "warning")
+		return
+
+	var mk2_unlocked := research_manager.sandbox_unlocked or research_manager.is_building_unlocked(&"formula_mk2") or research_manager.is_tech_unlocked(&"t3_formula_2")
+	var max_allowed_vars := 3 if mk2_unlocked else 2
+	var state := {"var_count": 0, "visited": {}, "max_vars": max_allowed_vars}
+	var expr: String = _synthesize_building_expression(target_op, 0, state)
+	var needed_vars: int = clampi(int(state["var_count"]), 1, max_allowed_vars)
+
+	var target_def_id: StringName = &"formula_mk2" if (needed_vars >= 3 and mk2_unlocked) else &"formula_mk1"
+	var recipe_def := _get_building_def(target_def_id)
+	if recipe_def == null:
+		recipe_def = _get_building_def(&"formula_mk1")
+	if recipe_def == null:
+		return
+
+	var rot := target_op.rotation_steps
+	var eff_fp := BuildingBase.get_rotated_footprint(recipe_def.footprint, rot)
+	var old_id := target_op.building_id
+	var old_origin := target_op.origin_tile
+	var old_refund := target_op.definition.build_cost_credits * target_op.definition.refund_ratio if target_op.definition != null else 0.0
+	var net_cost := maxf(0.0, recipe_def.build_cost_credits - old_refund)
+
+	# Try to replace in place at or adjacent to selected machine
+	var candidate_offsets: Array[Vector2i] = [
+		Vector2i(0, 0),
+		Vector2i(-1, 0),
+		Vector2i(0, -1),
+		Vector2i(-1, -1),
+	]
+	var chosen_origin := Vector2i(999999, 999999)
+	for off in candidate_offsets:
+		var cand := old_origin + off
+		if _can_place_ignoring_id(cand, eff_fp, old_id):
+			chosen_origin = cand
+			break
+
+	var cfg := recipe_def.default_config.duplicate(true)
+	cfg["expression"] = expr
+
+	if chosen_origin.x < 900000 and economy_manager.can_afford(net_cost):
+		building_system.remove_building(old_id)
+		var placed := building_system.place_building(recipe_def, chosen_origin, rot)
+		if placed != null:
+			if not economy_manager.sandbox_free_mode and net_cost > 0.0:
+				economy_manager.spend_credits(net_cost)
+			placed.apply_config(cfg)
+			if placed is FormulaMachine:
+				(placed as FormulaMachine).compile_expression(expr)
+			_select_building(placed)
+			_sync_compute_budget()
+			if field_guide != null:
+				field_guide.record_event(&"aha_algebra", 1)
+			if _floating_popups != null:
+				_floating_popups.spawn(placed.position + Vector2(0.0, -24.0), "📦 Packed: %s" % expr, Color(0.702, 0.533, 1.0), 2.1, 12)
+			_post_toast("Packed into %s: %s!" % [recipe_def.display_name, expr], "success")
+			return
+
+	# Fallback when tight on space or coins: load synthesized Recipe Box onto placement cursor!
+	copied_blueprint = {
+		"def_id": recipe_def.id,
+		"display_name": recipe_def.display_name,
+		"rot": rot,
+		"config": cfg,
+	}
+	hud.set_blueprint_available(true, recipe_def.display_name)
+	_cancel_wire_drag()
+	current_state = ToolState.PLACING_BUILDING
+	placing_def = recipe_def
+	placing_rot = rot
+	placing_blueprint_config = cfg
+	hud.set_active_tool("b:%s" % String(recipe_def.id))
+	if field_guide != null:
+		field_guide.record_event(&"aha_algebra", 1)
+	_post_toast("Packed '%s' into %s — click open space to place!" % [expr, recipe_def.display_name], "success")
+
+
+func _can_place_ignoring_id(origin: Vector2i, fp: Vector2i, ignore_bid: int) -> bool:
+	if not grid_system.is_rect_in_bounds(origin, fp):
+		return false
+	for x in range(fp.x):
+		for y in range(fp.y):
+			var occ := grid_system.get_building_id_at(origin + Vector2i(x, y))
+			if occ != -1 and occ != ignore_bid:
+				return false
+	return true
+
+
+func _alloc_var_name(state: Dictionary) -> String:
+	var names := ["a", "b", "c", "d"]
+	var idx: int = int(state.get("var_count", 0))
+	var limit: int = clampi(int(state.get("max_vars", 2)), 1, 4)
+	if idx >= limit:
+		idx = limit - 1
+	else:
+		state["var_count"] = idx + 1
+	return names[idx]
+
+
+func _find_upstream_feeder(b: BuildingBase, input_port_idx: int, max_steps: int = 12) -> BuildingBase:
+	if b == null or building_system == null:
+		return null
+	var port_tile := b.get_port_world_tile(input_port_idx)
+	var port_facing := b.get_port_world_facing(input_port_idx)
+	var adj := port_tile + port_facing
+
+	# 1. Direct adjacent building whose output port points into port_tile
+	var adj_b := building_system.get_building_at_tile(adj)
+	if adj_b != null and adj_b != b:
+		for out_idx in adj_b.get_output_port_indices():
+			if adj_b.get_port_adjacent_tile(out_idx) == port_tile:
+				return adj_b
+
+	# 2. Trace backwards along a short chain of classic wires feeding into port_tile
+	if wire_system == null or not wire_system.has_method("has_wire"):
+		return null
+	var cur_target := port_tile
+	var cur_wire := adj
+	var seen_tiles := {}
+	for _step in range(max_steps):
+		if seen_tiles.has(cur_wire) or not wire_system.has_wire(cur_wire):
+			break
+		seen_tiles[cur_wire] = true
+		var wtype: String = str(wire_system.get_wire_type(cur_wire))
+		if wtype == "wire":
+			var wdir: Vector2i = wire_system.get_wire_dir(cur_wire)
+			if cur_wire + wdir != cur_target:
+				break
+		# Check all 8 neighbors for a building output or upstream wire pointing into cur_wire
+		var found_next := false
+		for d in WIRE_DIRS:
+			var prev_t := cur_wire - d
+			var cand_b := building_system.get_building_at_tile(prev_t)
+			if cand_b != null and cand_b != b:
+				for out_idx in cand_b.get_output_port_indices():
+					if cand_b.get_port_adjacent_tile(out_idx) == cur_wire:
+						return cand_b
+			if not seen_tiles.has(prev_t) and wire_system.has_wire(prev_t):
+				if str(wire_system.get_wire_type(prev_t)) == "wire" and prev_t + wire_system.get_wire_dir(prev_t) == cur_wire:
+					cur_target = cur_wire
+					cur_wire = prev_t
+					found_next = true
+					break
+		if not found_next:
+			break
+	return null
+
+
+func _synthesize_building_expression(b: BuildingBase, depth: int, state: Dictionary) -> String:
+	if b == null:
+		return _alloc_var_name(state)
+	var visited: Dictionary = state["visited"]
+	if visited.has(b.building_id) or depth > 2:
+		return _alloc_var_name(state)
+	visited[b.building_id] = true
+
+	if b is SourceMachine:
+		var sm := b as SourceMachine
+		if sm.mode == "constant":
+			return ("(%d)" % sm.constant_value) if sm.constant_value < 0 else str(sm.constant_value)
+		return _alloc_var_name(state)
+
+	if b is OperatorMachine:
+		var om := b as OperatorMachine
+		var in_ports := om.get_input_port_indices()
+		if om.op == "NEG" or om.op == "SQRT":
+			var up_a := _find_upstream_feeder(om, in_ports[0]) if not in_ports.is_empty() else null
+			var expr_a := _synthesize_building_expression(up_a, depth + 1, state) if up_a != null else _alloc_var_name(state)
+			if om.op == "NEG":
+				return "(-%s)" % expr_a if depth > 0 else ("-%s" % expr_a)
+			return "sqrt(%s)" % expr_a
+
+		var up0 := _find_upstream_feeder(om, in_ports[0]) if in_ports.size() >= 1 else null
+		var up1 := _find_upstream_feeder(om, in_ports[1]) if in_ports.size() >= 2 else null
+		var lhs := _synthesize_building_expression(up0, depth + 1, state) if up0 != null else _alloc_var_name(state)
+		var rhs := _synthesize_building_expression(up1, depth + 1, state) if up1 != null else _alloc_var_name(state)
+
+		if om.op == "GCD":
+			return "gcd(%s, %s)" % [lhs, rhs]
+
+		var op_sym := "+"
+		match om.op:
+			"ADD": op_sym = "+"
+			"SUB": op_sym = "-"
+			"MUL": op_sym = "*"
+			"DIV": op_sym = "/"
+			"MOD": op_sym = "%"
+			"POW": op_sym = "^"
+		var combined := "%s %s %s" % [lhs, op_sym, rhs]
+		if depth > 0 and (om.op == "ADD" or om.op == "SUB"):
+			return "(%s)" % combined
+		return combined
+
+	return _alloc_var_name(state)
 
 
 func paste_blueprint() -> void:
@@ -1373,6 +1693,7 @@ func build_save_payload() -> Dictionary:
 		"sim_clock": sim_clock.serialize(),
 		"economy": economy_manager.serialize(),
 		"research": research_manager.serialize(),
+		"field_guide": field_guide.serialize() if field_guide != null else {},
 		"camera": cam_data,
 		"buildings": building_system.serialize_buildings(),
 		"wires": wires_data,
@@ -1409,6 +1730,10 @@ func load_save_payload(data: Dictionary) -> bool:
 	var econ_d: Variant = data.get("economy", {})
 	if econ_d is Dictionary:
 		economy_manager.deserialize(econ_d)
+
+	var fg_d: Variant = data.get("field_guide", {})
+	if field_guide != null and fg_d is Dictionary:
+		field_guide.deserialize(fg_d)
 
 	var catalog_lookup := _build_catalog_lookup()
 	var b_arr: Variant = data.get("buildings", [])
@@ -1447,9 +1772,9 @@ func save_to_slot(slot: String, is_auto: bool = false) -> bool:
 		return false
 	var ok: bool = sm.save_game(slot, build_save_payload())
 	if ok:
-		_post_toast("Auto-archived atelier" if is_auto else ("Archived atelier to %s" % slot), "success")
+		_post_toast("Auto-saved workshop" if is_auto else ("Saved workshop to %s" % slot), "success")
 	else:
-		_post_toast("Failed to archive atelier!", "error")
+		_post_toast("Failed to save workshop!", "error")
 	return ok
 
 

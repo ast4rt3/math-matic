@@ -111,15 +111,26 @@ func _generate_next_value() -> MathValue:
 
 
 func _peek_next_preview() -> String:
+	var nerdy := ThemePal.is_nerdy_mode(self)
+	if nerdy:
+		match sequence_type:
+			"evens":
+				return "2n"
+			"primes":
+				return "ℙ"
+			"fibonacci":
+				return "Fₙ"
+			_:
+				return "ℕ"
 	match sequence_type:
 		"evens":
-			return "2n"
+			return "2·4·6"
 		"primes":
-			return "ℙ"
+			return "★"
 		"fibonacci":
-			return "Fₙ"
+			return "1·1·2"
 		_:
-			return "ℕ"
+			return "1·2·3"
 
 
 static func _is_prime_small(n: int) -> bool:
@@ -178,7 +189,7 @@ func _draw_machine_interior(well_rect: Rect2, accent: Color, font: Font) -> void
 		var tip := c + Vector2(cos(a1), sin(a1)) * prog_r
 		draw_circle(tip, 1.25, ThemePal.TEXT_PRIMARY)
 
-	# Bold constant numeral or mathematical set glyph
+	# Bold constant numeral or pattern glyph (cozy by default, classic set glyphs in Nerdy Mode)
 	if font != null:
 		if mode == "constant":
 			var txt := str(constant_value)
@@ -187,7 +198,8 @@ func _draw_machine_interior(well_rect: Rect2, accent: Color, font: Font) -> void
 			_draw_centered_text(font, c, txt, fsize, txt_col, true)
 		else:
 			var glyph := _peek_next_preview()
-			_draw_centered_text(font, c + Vector2(0.0, -2.0), glyph, 9, accent.lightened(0.25 + 0.25 * flash), true)
+			var g_size := 9 if glyph.length() <= 2 else 6
+			_draw_centered_text(font, c + Vector2(0.0, -2.0), glyph, g_size, accent.lightened(0.25 + 0.25 * flash), true)
 			if _last_emitted_str != "":
 				_draw_centered_text(font, c + Vector2(0.0, 5.8), _last_emitted_str.left(5), 6, ThemePal.TEXT_PRIMARY, true)
 

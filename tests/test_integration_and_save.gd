@@ -103,12 +103,16 @@ func _test_game_registry() -> void:
 	var techs: Array = reg.get_all_techs()
 	var recipes: Array = reg.get_all_recipes()
 
-	_check(buildings.size() == 22, "GameRegistry loads all 22 buildings (got %d)" % buildings.size())
-	_check(techs.size() == 15, "GameRegistry loads all 15 tech nodes (got %d)" % techs.size())
+	_check(buildings.size() == 28, "GameRegistry loads all 28 buildings (got %d)" % buildings.size())
+	_check(techs.size() == 17, "GameRegistry loads all 17 tech nodes (got %d)" % techs.size())
 	_check(recipes.size() == 10, "GameRegistry loads all 10 formula recipes (got %d)" % recipes.size())
 	_check(reg.get_building(&"core") != null, "GameRegistry contains core")
 	_check(reg.get_building(&"formula_mk1") != null, "GameRegistry contains formula_mk1")
+	_check(reg.get_building(&"speed_sensor") != null, "GameRegistry contains Stage 5 speed_sensor")
+	_check(reg.get_building(&"belt_blender") != null, "GameRegistry contains Stage 6 belt_blender")
 	_check(reg.get_tech(&"t2_logic") != null, "GameRegistry contains t2_logic")
+	_check(reg.get_tech(&"t5_pulse_flow") != null, "GameRegistry contains Stage 5 t5_pulse_flow")
+	_check(reg.get_tech(&"t6_prism_vault") != null, "GameRegistry contains Stage 6 t6_prism_vault")
 	_check(reg.get_recipe(&"quadratic") != null, "GameRegistry contains quadratic recipe")
 	reg.free()
 

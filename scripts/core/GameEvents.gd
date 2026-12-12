@@ -15,6 +15,9 @@ signal building_selected(building: Node)
 signal game_speed_changed(speed: float)
 signal defense_mode_changed(enabled: bool)
 signal notification_posted(text: String, level: String)
+signal nerdy_mode_changed(enabled: bool)
+signal aha_sticker_unlocked(sticker_id: StringName, title: String, math_name: String, blurb: String)
+signal onboarding_step_changed(step: int)
 
 
 func post_notification(text: String, level: String = "info") -> void:

@@ -352,12 +352,13 @@ func _draw_machine_interior(well_rect: Rect2, accent: Color, font: Font) -> void
 			draw_circle(p_true, 1.7, ThemePal.STATUS_RUNNING)
 			draw_circle(p_false, 1.7, ThemePal.STATUS_ERROR)
 			if font != null:
+				var nerdy := ThemePal.is_nerdy_mode(self)
 				var p_txt := ""
 				match predicate:
-					"is_prime": p_txt = "ℙ?"
-					"is_even": p_txt = "2n"
-					"is_int": p_txt = "ℤ?"
-					"is_error": p_txt = "∅?"
+					"is_prime": p_txt = "ℙ?" if nerdy else "★?"
+					"is_even": p_txt = "2n" if nerdy else "2·4"
+					"is_int": p_txt = "ℤ?" if nerdy else "1·2"
+					"is_error": p_txt = "∅?" if nerdy else "✨?"
 					_: p_txt = (predicate + compare_value_str).left(4)
 				_draw_centered_text(font, c, p_txt, 6, ThemePal.TEXT_PRIMARY, true)
 

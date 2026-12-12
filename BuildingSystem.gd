@@ -6,6 +6,7 @@ class_name BuildingSystem
 
 var economy_manager: EconomyManager = null
 var research_manager: ResearchManager = null
+var field_guide: Node = null
 var defense_mode_enabled: bool = false
 var current_sim_speed: float = 1.0
 
@@ -113,6 +114,10 @@ func _instantiate_machine(def: BuildingDefinition) -> BuildingBase:
 			return ComputeGenerator.new()
 		&"turret":
 			return TurretMachine.new()
+		&"stream":
+			return StreamMachine.new()
+		&"blender":
+			return MatrixBlenderMachine.new()
 		_:
 			return BuildingBase.new()
 
@@ -209,6 +214,7 @@ func tick_buildings(tick: int, compute_efficiency: float = 1.0) -> void:
 					)
 					if accepted:
 						b.pop_output_at_port(port_idx)
+						_record_machine_field_guide(b, port_idx, mv)
 
 	# 4. Sync backpressure for every registered INPUT port
 	if wire_system != null and wire_system.has_method("set_port_can_accept"):
@@ -242,6 +248,7 @@ func _try_direct_building_handoff(
 		if t_facing == Vector2i.ZERO or t_facing == -push_dir:
 			if target.can_accept_at_port(t_pidx):
 				src.pop_output_at_port(src_port_idx)
+				_record_machine_field_guide(src, src_port_idx, mv)
 				target.receive_at_port(t_pidx, mv)
 				return true
 			return false
@@ -354,6 +361,59 @@ func clear() -> void:
 			b.queue_free()
 	buildings_by_id.clear()
 	next_building_id = 1
+
+
+func _record_machine_field_guide(b: BuildingBase, port_idx: int, mv: MathValue) -> void:
+	if field_guide == null or not is_instance_valid(field_guide) or not field_guide.has_method("record_event"):
+		return
+	if mv == null:
+		return
+	if mv.is_error():
+		field_guide.record_event(&"aha_fizzle", 1)
+		return
+
+	if b is OperatorMachine:
+		var om := b as OperatorMachine
+		match om.op:
+			"ADD":
+				field_guide.record_event(&"aha_addition", 1)
+			"MUL":
+				field_guide.record_event(&"aha_multiplication", 1)
+			"SUB", "NEG":
+				if mv.to_float() < 0.0 or om.op == "NEG":
+					field_guide.record_event(&"aha_negatives", 1)
+			"DIV":
+				if om.div_mode == "divmod":
+					var out_ports := b.get_output_port_indices()
+					if out_ports.size() >= 2 and port_idx == out_ports[1]:
+						field_guide.record_event(&"aha_modulo", 1)
+				elif mv.is_rational():
+					field_guide.record_event(&"aha_fractions", 1)
+			"MOD":
+				field_guide.record_event(&"aha_modulo", 1)
+	elif b is SourceMachine:
+		var sm := b as SourceMachine
+		if sm.mode == "sequence":
+			if sm.sequence_type == "primes":
+				field_guide.record_event(&"aha_primes", 1)
+			elif sm.sequence_type == "fibonacci":
+				field_guide.record_event(&"aha_fibonacci", 1)
+	elif b is FormulaMachine:
+		field_guide.record_event(&"aha_algebra", 1)
+	elif b is StreamMachine:
+		var stm := b as StreamMachine
+		if stm.stream_mode == "delta":
+			field_guide.record_event(&"aha_derivative", 1)
+		elif stm.stream_mode == "integral":
+			field_guide.record_event(&"aha_integral", 1)
+	elif b is MatrixBlenderMachine:
+		var mbm := b as MatrixBlenderMachine
+		if mbm.blender_mode == MatrixBlenderMachine.MODE_MATRIX:
+			var out_ports := b.get_output_port_indices()
+			if not out_ports.is_empty() and port_idx == out_ports[0]:
+				field_guide.record_event(&"aha_matrix", 1)
+		elif mbm.blender_mode == MatrixBlenderMachine.MODE_MODPOW:
+			field_guide.record_event(&"aha_modulo", 1)
 
 
 func _get_events() -> Node:

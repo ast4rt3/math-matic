@@ -52,12 +52,13 @@ func _consume_delivered(val: Variant) -> void:
 
 
 func _get_display_symbol() -> String:
-	return "◈"
+	return "◈" if ThemePal.is_nerdy_mode(self) else "◉"
 
 
 func _get_display_subtitle() -> String:
+	var sym := _get_display_symbol()
 	if economy_manager != null:
-		return "◈%.0f | %d" % [economy_manager.credits, total_delivered]
+		return "%s%.0f | %d" % [sym, economy_manager.credits, total_delivered]
 	return "%d recv" % total_delivered
 
 
@@ -142,7 +143,8 @@ func _draw_machine_interior(well_rect: Rect2, accent: Color, font: Font) -> void
 
 	# Compact telemetry readout tucked cleanly at bottom of well
 	if font != null:
-		var readout := ("◈ %.0f" % economy_manager.credits) if economy_manager != null else ("%d" % total_delivered)
+		var coin_sym := "◈" if ThemePal.is_nerdy_mode(self) else "◉"
+		var readout := ("%s %.0f" % [coin_sym, economy_manager.credits]) if economy_manager != null else ("%d" % total_delivered)
 		_draw_centered_text(font, Vector2(c.x, well_rect.end.y - 4.8), readout, 7, ivory, true)
 
 

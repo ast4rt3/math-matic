@@ -364,6 +364,7 @@ func get_inspector_info() -> Dictionary:
 		"building_id": building_id,
 		"def_id": String(definition.id) if definition != null else "",
 		"display_name": definition.display_name if definition != null else name,
+		"nerdy_name": definition.nerdy_name if definition != null else "",
 		"category": definition.category if definition != null else "",
 		"machine_kind": String(definition.machine_kind) if definition != null else "",
 		"status": status,
@@ -382,11 +383,11 @@ func _status_name() -> String:
 		Status.RUNNING:
 			return "Running"
 		Status.STARVED:
-			return "Waiting Input"
+			return "Waiting"
 		Status.BLOCKED:
-			return "Output Full"
+			return "Belt Full"
 		Status.ERROR:
-			return "Error"
+			return "Hiccup"
 		_:
 			return "Idle"
 
@@ -468,7 +469,7 @@ func _process(delta: float) -> void:
 	queue_redraw()
 
 
-static func _format_port_label(raw_label: String) -> String:
+static func _format_port_label(raw_label: String, nerdy: bool = false) -> String:
 	match raw_label:
 		"A":
 			return "a"
@@ -479,9 +480,9 @@ static func _format_port_label(raw_label: String) -> String:
 		"D":
 			return "d"
 		"T":
-			return "⊤"
+			return "⊤" if nerdy else "✓"
 		"F":
-			return "⊥"
+			return "⊥" if nerdy else "✕"
 		_:
 			return raw_label
 
@@ -669,9 +670,9 @@ func _draw() -> void:
 			])
 			draw_colored_polygon(tri, active_col)
 
-			# Compact port label (a, b, Q, R, ⊤, ⊥)
+			# Compact port label (a, b, Q, R, ✓/✕ or ⊤/⊥ in Nerdy Mode)
 			if p.label != "" and font != null:
-				var disp_lbl := _format_port_label(p.label)
+				var disp_lbl := _format_port_label(p.label, ThemePal.is_nerdy_mode(self))
 				var lbl_pos := edge_pos - fvec * 5.6
 				var fsize := 7 if fp.x <= 2 else 8
 				_draw_centered_text(font, lbl_pos, disp_lbl, fsize, active_col.lightened(0.32), true)

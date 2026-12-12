@@ -448,11 +448,11 @@ static func _make_tech(
 static func build_default_tech_tree() -> Array[_TechNode]:
 	var nodes: Array[_TechNode] = []
 
-	# Tier 0
+	# Tier 0 (Stage 1)
 	nodes.append(_make_tech(
 		&"t0_basics",
-		"Axioms of Unity",
-		"Establish the Origin Nexus, Axiom Wells, Sum Foundries, and Mk I Conduits.",
+		"First Workshop",
+		"Start with the Delivery Hub, Number Taps, Adders, and Basic Belts.",
 		0, Vector2(0, 1),
 		[], 0.0, [],
 		[&"mine_1", &"adder", &"core", &"wire_mk1"],
@@ -461,11 +461,11 @@ static func build_default_tech_tree() -> Array[_TechNode]:
 		{}
 	))
 
-	# Tier 1
+	# Tier 1 (Stage 1)
 	nodes.append(_make_tech(
 		&"t1_sub_neg",
-		"The Signed Real Line",
-		"Extend production below zero with Difference Mills, Sign Inverters, and digits 0 & 2.",
+		"Below Zero",
+		"Unlock Subtractors, Sign Flippers, and 0 & 2 taps to explore numbers below zero.",
 		1, Vector2(1, 0),
 		[&"t0_basics"], 25.0,
 		[{"matcher": "exact", "target": "2", "count": 30, "label": "Value 2"}],
@@ -476,8 +476,8 @@ static func build_default_tech_tree() -> Array[_TechNode]:
 	))
 	nodes.append(_make_tech(
 		&"t1_multiply",
-		"Multiplicative Scaling",
-		"Unlocks Product Forges and digit 3 for rapid composite synthesis.",
+		"Fast Scaling",
+		"Unlock Multipliers and the 3 tap to bundle big numbers in a flash.",
 		1, Vector2(1, 1),
 		[&"t0_basics"], 40.0,
 		[{"matcher": "exact", "target": "4", "count": 40, "label": "Value 4"}],
@@ -488,8 +488,8 @@ static func build_default_tech_tree() -> Array[_TechNode]:
 	))
 	nodes.append(_make_tech(
 		&"t1_logistics",
-		"Stream Topology",
-		"Route multi-lane numeric flows with Bifurcators, Confluence Nodes, and Orthogonal Bridges.",
+		"Belt Tricks",
+		"Organize busy floors with Belt Splitters, Belt Mergers, and Belt Overpasses.",
 		1, Vector2(1, 2),
 		[&"t0_basics"], 35.0,
 		[{"matcher": "exact", "target": "3", "count": 50, "label": "Value 3"}],
@@ -499,11 +499,11 @@ static func build_default_tech_tree() -> Array[_TechNode]:
 		{}
 	))
 
-	# Tier 2
+	# Tier 2 (Stage 2–3)
 	nodes.append(_make_tech(
 		&"t2_division",
-		"Rational Fields (ℚ)",
-		"Unlock Quotient Presses and Congruence Gates to craft exact fractions and residues.",
+		"Slices & Leftovers",
+		"Unlock Dividers and Leftover Boxes to craft exact slices and clock wrap-arounds.",
 		2, Vector2(2, 0),
 		[&"t1_sub_neg", &"t1_multiply"], 120.0,
 		[{"matcher": "exact", "target": "12", "count": 60, "label": "Value 12"}],
@@ -514,8 +514,8 @@ static func build_default_tech_tree() -> Array[_TechNode]:
 	))
 	nodes.append(_make_tech(
 		&"t2_logic",
-		"Boolean Predicates",
-		"Separate numbers by mathematical truth with Predicate Sieves and Accumulator Vaults.",
+		"Smart Sorting",
+		"Route numbers by rules with Smart Sorters and stash extras in Storage Bins.",
 		2, Vector2(2, 1),
 		[&"t1_sub_neg", &"t1_logistics"], 140.0,
 		[{"matcher": "exact", "target": "7", "count": 50, "label": "Value 7"}],
@@ -526,8 +526,8 @@ static func build_default_tech_tree() -> Array[_TechNode]:
 	))
 	nodes.append(_make_tech(
 		&"t2_formula_1",
-		"Symbolic Synthesis I",
-		"Unlock the Algebraic Bench f(a, b) to compile custom two-variable arithmetic expressions.",
+		"Mini Recipe Box",
+		"Pack multi-step chains into a neat Mini Recipe Box with easy fill-in cards.",
 		2, Vector2(2, 2),
 		[&"t1_multiply", &"t1_logistics"], 200.0,
 		[{"matcher": "exact", "target": "15", "count": 80, "label": "Value 15"}],
@@ -538,8 +538,8 @@ static func build_default_tech_tree() -> Array[_TechNode]:
 	))
 	nodes.append(_make_tech(
 		&"t2_conduits",
-		"Harmonic Conduits",
-		"Unlock Gilded Mk II Conduits, full decimal axioms (4–9), +25% conduit flow, and +30 Φ Logic Flux.",
+		"Speedy Belts",
+		"Unlock Fast Belts, digits 4–9, +25% belt speed, and +30 Power.",
 		2, Vector2(2, 3),
 		[&"t1_logistics"], 180.0,
 		[{"matcher": "exact", "target": "6", "count": 100, "label": "Value 6"}],
@@ -549,14 +549,14 @@ static func build_default_tech_tree() -> Array[_TechNode]:
 		{"wire_speed_mult": 1.25, "compute_bonus": 30.0}
 	))
 
-	# Tier 3
+	# Tier 3 (Stage 3–4)
 	nodes.append(_make_tech(
 		&"t3_sequences",
-		"Infinite Progressions",
-		"Unlock the Series Loom (ℕ, 2n, ℙ, Fibonacci) and the negative unit axiom (−1).",
+		"Pattern Factory",
+		"Unlock the Pattern Maker (counting, evens, unbreakables, spirals) and the −1 tap.",
 		3, Vector2(3, 0),
 		[&"t2_logic"], 350.0,
-		[{"matcher": "prime_gt", "min": 10, "count": 40, "label": "Prime ℙ > 10"}],
+		[{"matcher": "prime_gt", "min": 10, "count": 40, "label": "Unbreakable > 10"}],
 		[&"seq_generator"],
 		[],
 		[-1],
@@ -564,8 +564,8 @@ static func build_default_tech_tree() -> Array[_TechNode]:
 	))
 	nodes.append(_make_tech(
 		&"t3_powers",
-		"Powers & Radicals",
-		"Unlock Power Spires, Radical Extractors, Euclidean Sifters, and advanced algebraic functions.",
+		"Big Boosts",
+		"Unlock Growth Boosters, Un-Squarers, Common Fit cutters, and extra recipe blocks.",
 		3, Vector2(3, 1),
 		[&"t2_division"], 400.0,
 		[{"matcher": "exact", "target": "64", "count": 80, "label": "Value 64"}],
@@ -576,11 +576,11 @@ static func build_default_tech_tree() -> Array[_TechNode]:
 	))
 	nodes.append(_make_tech(
 		&"t3_formula_2",
-		"Symbolic Synthesis II",
-		"Unlock the Calculus Foundry f(a, b, c), complexity cap 14, and +50 Φ Logic Flux.",
+		"Pro Recipe Lab",
+		"Unlock the 3-input Pro Recipe Lab with Snap Blocks, 14 recipe slots, and +50 Power.",
 		3, Vector2(3, 2),
 		[&"t2_division", &"t2_formula_1"], 500.0,
-		[{"matcher": "rational", "count": 50, "label": "Fraction ∈ ℚ"}],
+		[{"matcher": "rational", "count": 50, "label": "Any Fraction"}],
 		[&"formula_mk2"],
 		[],
 		[],
@@ -588,8 +588,8 @@ static func build_default_tech_tree() -> Array[_TechNode]:
 	))
 	nodes.append(_make_tech(
 		&"t3_exchange",
-		"The Proof Exchange",
-		"Unlock Standing Proofs (immune to saturation), Flux Resonators (+40 Φ), +1 Commission slot, and +25% Proof valuation.",
+		"Auto-Sell Market",
+		"Unlock Auto-Sell orders (steady prices!), Power Generators (+40), +1 order slot, and +25% Coins.",
 		3, Vector2(3, 3),
 		[&"t2_conduits"], 600.0,
 		[],
@@ -599,14 +599,14 @@ static func build_default_tech_tree() -> Array[_TechNode]:
 		{"standing_orders": true, "contract_slots": 1, "market_price_mult": 1.25}
 	))
 
-	# Tier 4
+	# Tier 4 (Stage 4)
 	nodes.append(_make_tech(
 		&"t4_formula_3",
-		"The Analytical Engine",
-		"Master-tier f(a..d) synthesizer with trigonometry, logarithms, π, e, conditionals, and +100 Φ.",
-		4, Vector2(4, 1),
+		"Master Studio",
+		"Unlock the 4-input Master Studio with waves, curves, If/Else blocks, 30 slots, and +100 Power.",
+		4, Vector2(4, 0),
 		[&"t3_powers", &"t3_formula_2"], 1200.0,
-		[{"matcher": "prime_gt", "min": 50, "count": 60, "label": "Prime ℙ > 50"}],
+		[{"matcher": "prime_gt", "min": 50, "count": 60, "label": "Unbreakable > 50"}],
 		[&"formula_mk3"],
 		[&"log", &"ln", &"exp", &"sin", &"cos", &"pow", &"if", &"pi", &"e"],
 		[],
@@ -614,9 +614,9 @@ static func build_default_tech_tree() -> Array[_TechNode]:
 	))
 	nodes.append(_make_tech(
 		&"t4_quantum_bus",
-		"Prismatic Buses",
-		"Unlock Prismatic Mk III Conduits, Identity Mirrors, and +50% global conduit flow.",
-		4, Vector2(4, 2),
+		"Turbo Express",
+		"Unlock Turbo Belts, Cloners, and +50% global belt speed across your whole workshop.",
+		4, Vector2(4, 1),
 		[&"t3_formula_2", &"t3_exchange"], 1500.0,
 		[{"matcher": "exact", "target": "100", "count": 120, "label": "Value 100"}],
 		[&"wire_mk3", &"duplicator"],
@@ -626,15 +626,41 @@ static func build_default_tech_tree() -> Array[_TechNode]:
 	))
 	nodes.append(_make_tech(
 		&"t4_defense",
-		"Vector Ballistics",
-		"Unlock Vector Sentinels for workshops running with Defense Mode enabled.",
-		4, Vector2(4, 3),
+		"Workshop Defense",
+		"Unlock Number Cannons for workshops running with Defense Mode turned on.",
+		4, Vector2(4, 2),
 		[&"t2_logic"], 250.0,
 		[{"matcher": "exact", "target": "10", "count": 40, "label": "Value 10"}],
 		[&"turret"],
 		[],
 		[],
 		{}
+	))
+
+	# Tier 5 (Stage 5 & Stage 6)
+	nodes.append(_make_tech(
+		&"t5_pulse_flow",
+		"Pulse & Flow Mill",
+		"Track live stream speed, collect running totals, and build smart memory loops.",
+		5, Vector2(5, 0),
+		[&"t3_sequences", &"t3_formula_2"], 900.0,
+		[{"matcher": "prime_gt", "min": 10, "count": 40, "label": "Unbreakable > 10"}],
+		[&"batch_sampler", &"speed_sensor", &"flow_tank", &"memory_step"],
+		[],
+		[],
+		{"compute_bonus": 60.0}
+	))
+	nodes.append(_make_tech(
+		&"t6_prism_vault",
+		"Prism & Vault Works",
+		"Blend two belts together with 4 mix knobs and scramble vault codes!",
+		5, Vector2(5, 1),
+		[&"t5_pulse_flow", &"t3_powers"], 1400.0,
+		[{"matcher": "exact", "target": "100", "count": 50, "label": "Value 100"}],
+		[&"belt_blender", &"vault_scrambler"],
+		[],
+		[],
+		{"compute_bonus": 80.0}
 	))
 
 	return nodes

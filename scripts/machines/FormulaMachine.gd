@@ -175,7 +175,7 @@ func _on_sim_tick(_tick: int, efficiency: float) -> void:
 
 	if result.is_error():
 		status = Status.ERROR
-		status_message = result.canonical_key()
+		status_message = ThemePal.format_error_hiccup(result, ThemePal.is_nerdy_mode(self))
 		if error_policy == POLICY_HALT:
 			_halted_on_error = true
 			_redraw_dirty = true
@@ -293,7 +293,7 @@ func _draw_machine_interior(well_rect: Rect2, accent: Color, font: Font) -> void
 		var sub_txt := ""
 		var sub_col := accent.lightened(0.32)
 		if not is_valid_prog:
-			sub_txt = "ERR"
+			sub_txt = "ERR" if ThemePal.is_nerdy_mode(self) else "FIX?"
 			sub_col = ThemePal.STATUS_ERROR
 		elif last_result_str != "":
 			sub_txt = "⇒ " + last_result_str.left(6)

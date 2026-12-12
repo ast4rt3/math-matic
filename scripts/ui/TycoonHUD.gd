@@ -6,6 +6,8 @@ signal wire_tool_selected(wire_kind: String, tier: int)
 signal delete_tool_selected()
 signal speed_selected(speed: float)
 signal tech_tree_requested()
+signal field_guide_requested()
+signal pack_line_requested()
 signal blueprint_copy_requested()
 signal blueprint_paste_requested()
 signal save_requested()
@@ -34,7 +36,17 @@ const COLOR_MUTED := Color(0.545, 0.608, 0.706, 1.0) # #8B9BB4
 
 const BASE_CATEGORIES: Array[String] = ["Sources", "Operators", "Routing", "Formulas", "Utility", "Wires"]
 
-const CATEGORY_DISPLAY: Dictionary = {
+const CATEGORY_DISPLAY_COZY: Dictionary = {
+	"Sources": "Makers",
+	"Operators": "Machines",
+	"Routing": "Sorting",
+	"Formulas": "Recipes",
+	"Utility": "Factory",
+	"Wires": "Belts",
+	"Defense": "Defense",
+}
+
+const CATEGORY_DISPLAY_NERDY: Dictionary = {
 	"Sources": "Axioms",
 	"Operators": "Algebra",
 	"Routing": "Streams",
@@ -54,7 +66,38 @@ const CATEGORY_COLORS: Dictionary = {
 	"Defense": COLOR_SENTINEL,
 }
 
-const MACHINE_EMBLEMS: Dictionary = {
+const MACHINE_EMBLEMS_COZY: Dictionary = {
+	"core": "⌂",
+	"mine_1": "1",
+	"seq_generator": "1·2·3",
+	"adder": "+",
+	"subtractor": "−",
+	"negator": "±",
+	"multiplier": "×",
+	"divider": "÷",
+	"modulo": "%",
+	"power_op": "a²",
+	"root_op": "√",
+	"gcd_op": "⊞",
+	"splitter": "⑂",
+	"merger": "⑃",
+	"filter": "✓/✕",
+	"buffer": "▤",
+	"duplicator": "⧉",
+	"formula_mk1": "[R1]",
+	"formula_mk2": "[R2]",
+	"formula_mk3": "[R3]",
+	"compute_gen": "⚡",
+	"turret": "◎",
+	"batch_sampler": "≈",
+	"speed_sensor": "↗",
+	"flow_tank": "∑",
+	"memory_step": "⏱",
+	"belt_blender": "❖",
+	"vault_scrambler": "🔒",
+}
+
+const MACHINE_EMBLEMS_NERDY: Dictionary = {
 	"core": "◈",
 	"mine_1": "◈",
 	"seq_generator": "ℕ",
@@ -77,10 +120,23 @@ const MACHINE_EMBLEMS: Dictionary = {
 	"formula_mk3": "f₃",
 	"compute_gen": "Φ",
 	"turret": "◎",
+	"batch_sampler": "μ",
+	"speed_sensor": "Δx",
+	"flow_tank": "Σx",
+	"memory_step": "z⁻¹",
+	"belt_blender": "M₂",
+	"vault_scrambler": "mod",
 }
+
+const STARTER_TIPS: Array[String] = [
+	"Tip: Connect Number Taps into an Adder to ship 2s — wrong numbers still pay 1 Coin!",
+	"Tip: Press [W] to draw belts, [R] to rotate machines, and check ★ Upgrades [T] when ready!",
+	"Tip: Press [G] anytime to open your Field Guide and collect Aha! Stickers as you invent!",
+]
 
 var economy_manager: EconomyManager = null
 var research_manager: ResearchManager = null
+var field_guide: Node = null
 var game_mode: String = "tycoon"
 var defense_mode_enabled: bool = false
 
@@ -91,6 +147,7 @@ var current_speed: float = 1.0
 var _contracts_collapsed: bool = false
 var _tray_collapsed: bool = false
 var _contracts_dirty: bool = true
+var _starter_tip_dismissed: bool = false
 var _ui_built: bool = false
 var _connected_events: bool = false
 
@@ -107,14 +164,27 @@ var _speed_buttons: Dictionary = {} # float -> Button
 var _research_btn: Button
 var _research_label: Label
 var _research_bar: ProgressBar
+var _guide_btn: Button
 var _bp_copy_btn: Button
 var _bp_paste_btn: Button
+var _pack_btn: Button
+var _save_btn: Button
+
+var _tip_banner: PanelContainer
+var _tip_label: Label
 
 var _contract_panel: PanelContainer
 var _contract_body: VBoxContainer
 var _contract_toggle_btn: Button
 var _contract_list: VBoxContainer
 var _contract_header_label: Label
+var _order_hint_panel: PanelContainer
+var _order_hint_title: Label
+var _order_hint_goal: Label
+var _order_hint_examples_pill: PanelContainer
+var _order_hint_examples: Label
+var _order_hint_tip: Label
+var _active_hint_contract_id: String = ""
 
 var _tray_panel: PanelContainer
 var _tray_tabs_row: HBoxContainer
@@ -173,9 +243,11 @@ func _build_ui() -> void:
 	add_child(_root)
 
 	_build_top_bar()
+	_build_starter_tip_banner()
 	_build_contract_panel()
 	_build_bottom_tray()
 	_build_toast_stack()
+	_build_order_hint_panel()
 
 
 func _make_panel_style(bg: Color = COLOR_BG, border: Color = COLOR_BORDER, radius: int = 10, border_w: int = 1, pad: int = 8) -> StyleBoxFlat:
@@ -267,47 +339,47 @@ func _build_top_bar() -> void:
 	_root.add_child(bar)
 
 	var hbox := HBoxContainer.new()
-	hbox.add_theme_constant_override("separation", 10)
+	hbox.add_theme_constant_override("separation", 6)
 	bar.add_child(hbox)
 
-	# Atelier Mode Pill
+	# Workshop / Sandbox Mode Pill
 	_mode_panel = PanelContainer.new()
-	_mode_panel.add_theme_stylebox_override("panel", _make_panel_style(Color(0.10, 0.16, 0.26, 0.96), COLOR_GOLD, 8, 1, 6))
+	_mode_panel.add_theme_stylebox_override("panel", _make_panel_style(Color(0.10, 0.16, 0.26, 0.96), COLOR_GOLD, 8, 1, 5))
 	hbox.add_child(_mode_panel)
 	_mode_badge = Label.new()
-	_mode_badge.text = "ATELIER (TYCOON)"
-	_mode_badge.add_theme_font_size_override("font_size", 12)
+	_mode_badge.text = "WORKSHOP"
+	_mode_badge.add_theme_font_size_override("font_size", 11)
 	_mode_badge.add_theme_color_override("font_color", COLOR_GOLD)
 	_mode_panel.add_child(_mode_badge)
 
-	# Proofs Currency Pill (◈ Proofs)
+	# Coins / Proofs Currency Pill
 	var proof_panel := PanelContainer.new()
-	proof_panel.add_theme_stylebox_override("panel", _make_panel_style(COLOR_RECESSED, Color(0.957, 0.725, 0.259, 0.45), 8, 1, 6))
+	proof_panel.add_theme_stylebox_override("panel", _make_panel_style(COLOR_RECESSED, Color(0.957, 0.725, 0.259, 0.45), 8, 1, 5))
 	hbox.add_child(proof_panel)
 	_credits_label = Label.new()
-	_credits_label.text = "◈ 100.0"
-	_credits_label.add_theme_font_size_override("font_size", 16)
+	_credits_label.text = "◉ 100.0"
+	_credits_label.add_theme_font_size_override("font_size", 15)
 	_credits_label.add_theme_color_override("font_color", COLOR_GOLD)
-	_credits_label.custom_minimum_size = Vector2(88, 0)
+	_credits_label.custom_minimum_size = Vector2(78, 0)
 	proof_panel.add_child(_credits_label)
 
-	# Logic Flux Meter (Φ)
+	# Power / Logic Flux Meter
 	var flux_panel := PanelContainer.new()
-	flux_panel.add_theme_stylebox_override("panel", _make_panel_style(COLOR_RECESSED, COLOR_BORDER, 8, 1, 5))
+	flux_panel.add_theme_stylebox_override("panel", _make_panel_style(COLOR_RECESSED, COLOR_BORDER, 8, 1, 4))
 	hbox.add_child(flux_panel)
 
 	var cu_box := HBoxContainer.new()
-	cu_box.add_theme_constant_override("separation", 7)
+	cu_box.add_theme_constant_override("separation", 5)
 	flux_panel.add_child(cu_box)
 
 	_compute_label = Label.new()
-	_compute_label.text = "Φ 0 / 50"
-	_compute_label.add_theme_font_size_override("font_size", 12)
+	_compute_label.text = "⚡ 0/50"
+	_compute_label.add_theme_font_size_override("font_size", 11)
 	_compute_label.add_theme_color_override("font_color", COLOR_IVORY)
 	cu_box.add_child(_compute_label)
 
 	_compute_bar = ProgressBar.new()
-	_compute_bar.custom_minimum_size = Vector2(78, 11)
+	_compute_bar.custom_minimum_size = Vector2(56, 10)
 	_compute_bar.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	_compute_bar.show_percentage = false
 	_compute_bar.max_value = 50.0
@@ -323,14 +395,14 @@ func _build_top_bar() -> void:
 	cu_box.add_child(_eff_pill)
 
 	_eff_badge = Label.new()
-	_eff_badge.text = "100%"
-	_eff_badge.add_theme_font_size_override("font_size", 11)
+	_eff_badge.text = "100% Speed"
+	_eff_badge.add_theme_font_size_override("font_size", 10)
 	_eff_badge.add_theme_color_override("font_color", COLOR_EMERALD)
 	_eff_pill.add_child(_eff_badge)
 
 	# Speed pills
 	var spd_box := HBoxContainer.new()
-	spd_box.add_theme_constant_override("separation", 4)
+	spd_box.add_theme_constant_override("separation", 3)
 	hbox.add_child(spd_box)
 	var speeds := [
 		[0.0, "⏸"],
@@ -343,19 +415,19 @@ func _build_top_bar() -> void:
 		var lbl: String = str(entry[1])
 		var btn := Button.new()
 		btn.text = lbl
-		btn.custom_minimum_size = Vector2(38, 34)
-		btn.add_theme_font_size_override("font_size", 13)
+		btn.custom_minimum_size = Vector2(34, 34)
+		btn.add_theme_font_size_override("font_size", 12)
 		btn.focus_mode = Control.FOCUS_NONE
 		btn.pressed.connect(_on_speed_btn_pressed.bind(spd))
 		spd_box.add_child(btn)
 		_speed_buttons[spd] = btn
 	_update_speed_buttons()
 
-	# Luminous Codex [T] Button with embedded progress bar
+	# Upgrades [T] / Codex [T] Button with embedded progress bar
 	_research_btn = Button.new()
 	_research_btn.text = ""
 	_research_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_research_btn.custom_minimum_size = Vector2(180, 34)
+	_research_btn.custom_minimum_size = Vector2(148, 34)
 	_research_btn.focus_mode = Control.FOCUS_NONE
 	_style_button(_research_btn, false, COLOR_CYAN)
 	_research_btn.pressed.connect(func(): tech_tree_requested.emit())
@@ -364,8 +436,8 @@ func _build_top_bar() -> void:
 	var res_margin := MarginContainer.new()
 	res_margin.set_anchors_preset(Control.PRESET_FULL_RECT)
 	res_margin.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	res_margin.add_theme_constant_override("margin_left", 10)
-	res_margin.add_theme_constant_override("margin_right", 10)
+	res_margin.add_theme_constant_override("margin_left", 8)
+	res_margin.add_theme_constant_override("margin_right", 8)
 	res_margin.add_theme_constant_override("margin_top", 4)
 	res_margin.add_theme_constant_override("margin_bottom", 4)
 	_research_btn.add_child(res_margin)
@@ -376,8 +448,8 @@ func _build_top_bar() -> void:
 	res_margin.add_child(res_vbox)
 
 	_research_label = Label.new()
-	_research_label.text = "★ Codex [T] · Select Theorem"
-	_research_label.add_theme_font_size_override("font_size", 12)
+	_research_label.text = "★ Upgrades [T]"
+	_research_label.add_theme_font_size_override("font_size", 11)
 	_research_label.add_theme_color_override("font_color", COLOR_TEXT)
 	_research_label.clip_text = true
 	_research_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -399,12 +471,23 @@ func _build_top_bar() -> void:
 	_research_bar.add_theme_stylebox_override("fill", rbar_fill)
 	res_vbox.add_child(_research_bar)
 
-	# Blueprint Copy / Paste
+	# 💡 Guide [G] Button with Aha! Sticker count badge
+	_guide_btn = Button.new()
+	_guide_btn.text = "💡 Guide 0/12 [G]"
+	_guide_btn.tooltip_text = "Open Inventor's Field Guide & Nerdy Mode toggle (G)"
+	_guide_btn.custom_minimum_size = Vector2(114, 34)
+	_guide_btn.add_theme_font_size_override("font_size", 11)
+	_guide_btn.focus_mode = Control.FOCUS_NONE
+	_style_button(_guide_btn, false, COLOR_GOLD)
+	_guide_btn.pressed.connect(func(): field_guide_requested.emit())
+	hbox.add_child(_guide_btn)
+
+	# Blueprint Copy / Paste / Pack
 	_bp_copy_btn = Button.new()
 	_bp_copy_btn.text = "Copy"
 	_bp_copy_btn.tooltip_text = "Copy selected machine blueprint (Ctrl+C)"
-	_bp_copy_btn.custom_minimum_size = Vector2(54, 34)
-	_bp_copy_btn.add_theme_font_size_override("font_size", 12)
+	_bp_copy_btn.custom_minimum_size = Vector2(46, 34)
+	_bp_copy_btn.add_theme_font_size_override("font_size", 11)
 	_bp_copy_btn.focus_mode = Control.FOCUS_NONE
 	_style_button(_bp_copy_btn, false, COLOR_HIGHLIGHT)
 	_bp_copy_btn.pressed.connect(func(): blueprint_copy_requested.emit())
@@ -413,34 +496,93 @@ func _build_top_bar() -> void:
 	_bp_paste_btn = Button.new()
 	_bp_paste_btn.text = "Paste"
 	_bp_paste_btn.tooltip_text = "Paste copied blueprint (Ctrl+V)"
-	_bp_paste_btn.custom_minimum_size = Vector2(58, 34)
-	_bp_paste_btn.add_theme_font_size_override("font_size", 12)
+	_bp_paste_btn.custom_minimum_size = Vector2(50, 34)
+	_bp_paste_btn.add_theme_font_size_override("font_size", 11)
 	_bp_paste_btn.focus_mode = Control.FOCUS_NONE
 	_bp_paste_btn.disabled = true
 	_style_button(_bp_paste_btn, false, COLOR_GOLD)
 	_bp_paste_btn.pressed.connect(func(): blueprint_paste_requested.emit())
 	hbox.add_child(_bp_paste_btn)
 
-	# Archive (Save) button
-	var save_btn := Button.new()
-	save_btn.text = "Archive"
-	save_btn.tooltip_text = "Archive atelier to slot_1 (Ctrl+S)"
-	save_btn.custom_minimum_size = Vector2(68, 34)
-	save_btn.add_theme_font_size_override("font_size", 12)
-	save_btn.focus_mode = Control.FOCUS_NONE
-	_style_button(save_btn, false, COLOR_MINT)
-	save_btn.pressed.connect(func(): save_requested.emit())
-	hbox.add_child(save_btn)
+	_pack_btn = Button.new()
+	_pack_btn.text = "Pack"
+	_pack_btn.tooltip_text = "Pack selected machine chain into a Mini Recipe Box (Ctrl+P)"
+	_pack_btn.custom_minimum_size = Vector2(48, 34)
+	_pack_btn.add_theme_font_size_override("font_size", 11)
+	_pack_btn.focus_mode = Control.FOCUS_NONE
+	_style_button(_pack_btn, false, COLOR_AMETHYST)
+	_pack_btn.pressed.connect(func(): pack_line_requested.emit())
+	hbox.add_child(_pack_btn)
+
+	# Save button
+	_save_btn = Button.new()
+	_save_btn.text = "Save"
+	_save_btn.tooltip_text = "Save workshop to slot_1 (Ctrl+S)"
+	_save_btn.custom_minimum_size = Vector2(50, 34)
+	_save_btn.add_theme_font_size_override("font_size", 11)
+	_save_btn.focus_mode = Control.FOCUS_NONE
+	_style_button(_save_btn, false, COLOR_MINT)
+	_save_btn.pressed.connect(func(): save_requested.emit())
+	hbox.add_child(_save_btn)
 
 	# Menu button
 	var menu_btn := Button.new()
 	menu_btn.text = "Menu"
-	menu_btn.custom_minimum_size = Vector2(56, 34)
-	menu_btn.add_theme_font_size_override("font_size", 12)
+	menu_btn.custom_minimum_size = Vector2(50, 34)
+	menu_btn.add_theme_font_size_override("font_size", 11)
 	menu_btn.focus_mode = Control.FOCUS_NONE
 	_style_button(menu_btn, false, COLOR_HIGHLIGHT)
 	menu_btn.pressed.connect(func(): menu_requested.emit())
 	hbox.add_child(menu_btn)
+
+
+func _build_starter_tip_banner() -> void:
+	_tip_banner = PanelContainer.new()
+	_tip_banner.name = "StarterTipBanner"
+	_tip_banner.anchor_left = 0.5
+	_tip_banner.anchor_right = 0.5
+	_tip_banner.anchor_top = 0.0
+	_tip_banner.anchor_bottom = 0.0
+	_tip_banner.offset_left = -280.0
+	_tip_banner.offset_right = 280.0
+	_tip_banner.offset_top = 58.0
+	_tip_banner.offset_bottom = 90.0
+	_tip_banner.mouse_filter = Control.MOUSE_FILTER_STOP
+	var sb := _make_panel_style(Color(0.075, 0.125, 0.210, 0.94), COLOR_GOLD, 14, 1, 5)
+	sb.content_margin_left = 12
+	sb.content_margin_right = 8
+	_tip_banner.add_theme_stylebox_override("panel", sb)
+	_root.add_child(_tip_banner)
+
+	var hbox := HBoxContainer.new()
+	hbox.add_theme_constant_override("separation", 8)
+	_tip_banner.add_child(hbox)
+
+	var lamp := Label.new()
+	lamp.text = "💡"
+	lamp.add_theme_font_size_override("font_size", 13)
+	hbox.add_child(lamp)
+
+	_tip_label = Label.new()
+	_tip_label.text = STARTER_TIPS[0]
+	_tip_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_tip_label.add_theme_font_size_override("font_size", 11)
+	_tip_label.add_theme_color_override("font_color", COLOR_TEXT)
+	_tip_label.clip_text = true
+	hbox.add_child(_tip_label)
+
+	var dismiss_btn := Button.new()
+	dismiss_btn.text = "✕"
+	dismiss_btn.custom_minimum_size = Vector2(22, 22)
+	dismiss_btn.focus_mode = Control.FOCUS_NONE
+	dismiss_btn.add_theme_font_size_override("font_size", 10)
+	_style_button(dismiss_btn, false, COLOR_HIGHLIGHT)
+	dismiss_btn.pressed.connect(func():
+		_starter_tip_dismissed = true
+		_refresh_starter_tip()
+	)
+	hbox.add_child(dismiss_btn)
+	_tip_banner.visible = false
 
 
 func _build_contract_panel() -> void:
@@ -468,7 +610,7 @@ func _build_contract_panel() -> void:
 	vbox.add_child(hdr)
 
 	_contract_header_label = Label.new()
-	_contract_header_label.text = "COMMISSIONS"
+	_contract_header_label.text = "ORDERS"
 	_contract_header_label.add_theme_font_size_override("font_size", 12)
 	_contract_header_label.add_theme_color_override("font_color", COLOR_GOLD)
 	_contract_header_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -525,7 +667,7 @@ func _build_bottom_tray() -> void:
 	header_row.add_child(_tray_tabs_row)
 
 	_demolish_quick_btn = Button.new()
-	_demolish_quick_btn.text = "✕ Dismantle"
+	_demolish_quick_btn.text = "✕ Remove"
 	_demolish_quick_btn.custom_minimum_size = Vector2(96, 28)
 	_demolish_quick_btn.add_theme_font_size_override("font_size", 12)
 	_demolish_quick_btn.focus_mode = Control.FOCUS_NONE
@@ -558,13 +700,118 @@ func _build_toast_stack() -> void:
 	_toast_stack.anchor_right = 0.5
 	_toast_stack.anchor_top = 0.0
 	_toast_stack.anchor_bottom = 0.0
-	_toast_stack.offset_left = -220.0
-	_toast_stack.offset_right = 220.0
-	_toast_stack.offset_top = 62.0
-	_toast_stack.offset_bottom = 280.0
+	_toast_stack.offset_left = -200.0
+	_toast_stack.offset_right = 200.0
+	_toast_stack.offset_top = 64.0
+	_toast_stack.offset_bottom = 200.0
 	_toast_stack.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_toast_stack.add_theme_constant_override("separation", 6)
 	_root.add_child(_toast_stack)
+
+
+func _build_order_hint_panel() -> void:
+	_order_hint_panel = PanelContainer.new()
+	_order_hint_panel.name = "OrderHintPopover"
+	_order_hint_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_order_hint_panel.visible = false
+	_order_hint_panel.z_index = 40
+	_order_hint_panel.custom_minimum_size = Vector2(276, 0)
+	var sb := _make_panel_style(Color(0.055, 0.086, 0.149, 0.97), COLOR_AMETHYST, 10, 1, 12)
+	sb.border_width_left = 3
+	sb.shadow_color = Color(0.0, 0.0, 0.0, 0.55)
+	sb.shadow_size = 14
+	sb.shadow_offset = Vector2(0, 4)
+	_order_hint_panel.add_theme_stylebox_override("panel", sb)
+	_root.add_child(_order_hint_panel)
+
+	var vbox := VBoxContainer.new()
+	vbox.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	vbox.add_theme_constant_override("separation", 6)
+	_order_hint_panel.add_child(vbox)
+
+	_order_hint_title = Label.new()
+	_order_hint_title.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_order_hint_title.add_theme_font_size_override("font_size", 13)
+	_order_hint_title.add_theme_color_override("font_color", COLOR_GOLD)
+	vbox.add_child(_order_hint_title)
+
+	_order_hint_goal = Label.new()
+	_order_hint_goal.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_order_hint_goal.add_theme_font_size_override("font_size", 11)
+	_order_hint_goal.add_theme_color_override("font_color", COLOR_TEXT)
+	_order_hint_goal.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	vbox.add_child(_order_hint_goal)
+
+	_order_hint_examples_pill = PanelContainer.new()
+	_order_hint_examples_pill.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_order_hint_examples_pill.add_theme_stylebox_override("panel", _make_panel_style(COLOR_RECESSED, Color(0.957, 0.725, 0.259, 0.45), 6, 1, 6))
+	vbox.add_child(_order_hint_examples_pill)
+
+	_order_hint_examples = Label.new()
+	_order_hint_examples.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_order_hint_examples.add_theme_font_size_override("font_size", 11)
+	_order_hint_examples.add_theme_color_override("font_color", COLOR_GOLD)
+	_order_hint_examples.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_order_hint_examples_pill.add_child(_order_hint_examples)
+
+	_order_hint_tip = Label.new()
+	_order_hint_tip.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_order_hint_tip.add_theme_font_size_override("font_size", 11)
+	_order_hint_tip.add_theme_color_override("font_color", COLOR_MINT)
+	_order_hint_tip.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	vbox.add_child(_order_hint_tip)
+
+
+func _show_order_hint(c: ContractData, anchor_ctrl: Control, accent: Color) -> void:
+	if not is_instance_valid(_order_hint_panel) or c == null:
+		return
+	_active_hint_contract_id = c.id
+	var nerdy := _is_nerdy_mode()
+	var hd: Dictionary = c.get_hint_data(nerdy, research_manager)
+
+	var sb := _make_panel_style(Color(0.055, 0.086, 0.149, 0.97), accent, 10, 1, 12)
+	sb.border_width_left = 3
+	sb.shadow_color = Color(0.0, 0.0, 0.0, 0.55)
+	sb.shadow_size = 14
+	sb.shadow_offset = Vector2(0, 4)
+	_order_hint_panel.add_theme_stylebox_override("panel", sb)
+
+	_order_hint_title.text = "ⓘ  %s" % str(hd.get("title", c.title))
+	_order_hint_title.add_theme_color_override("font_color", accent.lightened(0.18))
+	_order_hint_goal.text = str(hd.get("goal", c.description))
+
+	var ex: String = str(hd.get("examples", ""))
+	if ex.is_empty():
+		_order_hint_examples_pill.visible = false
+	else:
+		_order_hint_examples_pill.visible = true
+		_order_hint_examples.text = "Works:  %s" % ex
+
+	_order_hint_tip.text = "💡 %s" % str(hd.get("how_to", ""))
+	_order_hint_panel.visible = true
+	_order_hint_panel.size = Vector2(284, 0)
+
+	var vp_size := get_viewport().get_visible_rect().size
+	var pos := Vector2(310.0, 80.0)
+	if is_instance_valid(_contract_panel) and is_instance_valid(anchor_ctrl):
+		var panel_right := _contract_panel.global_position.x + _contract_panel.size.x
+		var anchor_y := anchor_ctrl.global_position.y - 10.0
+		pos = Vector2(panel_right + 10.0, anchor_y)
+	var min_sz := _order_hint_panel.get_combined_minimum_size()
+	var w := maxf(284.0, min_sz.x)
+	var h := maxf(108.0, min_sz.y)
+	pos.x = clampf(pos.x, 12.0, maxf(12.0, vp_size.x - w - 12.0))
+	pos.y = clampf(pos.y, 62.0, maxf(62.0, vp_size.y - h - 12.0))
+	_order_hint_panel.position = pos
+
+
+func _hide_order_hint(contract_id: String = "") -> void:
+	if not is_instance_valid(_order_hint_panel):
+		return
+	if not contract_id.is_empty() and _active_hint_contract_id != contract_id:
+		return
+	_active_hint_contract_id = ""
+	_order_hint_panel.visible = false
 
 
 func _connect_signals() -> void:
@@ -583,9 +830,20 @@ func _connect_signals() -> void:
 		events.game_speed_changed.connect(_on_game_speed_changed)
 		events.defense_mode_changed.connect(_on_defense_mode_changed)
 		events.notification_posted.connect(push_toast)
+		if events.has_signal("nerdy_mode_changed"):
+			events.connect("nerdy_mode_changed", _on_nerdy_mode_changed)
+		if events.has_signal("aha_sticker_unlocked"):
+			events.connect("aha_sticker_unlocked", _on_aha_sticker_unlocked)
+		if events.has_signal("onboarding_step_changed"):
+			events.connect("onboarding_step_changed", _on_onboarding_step_changed)
 
 	if research_manager != null and not research_manager.active_tech_changed.is_connected(_on_active_tech_changed):
 		research_manager.active_tech_changed.connect(_on_active_tech_changed)
+
+
+func set_field_guide(fg: Node) -> void:
+	field_guide = fg
+	_refresh_guide_button()
 
 
 func refresh_all() -> void:
@@ -594,6 +852,10 @@ func refresh_all() -> void:
 	_refresh_compute()
 	_refresh_contracts()
 	_refresh_research_button()
+	_refresh_guide_button()
+	_refresh_starter_tip()
+	_refresh_static_labels()
+	_rebuild_category_tabs()
 	_rebuild_tray_cards()
 	_update_speed_buttons()
 
@@ -618,40 +880,80 @@ func set_blueprint_available(has_bp: bool, bp_label: String = "") -> void:
 	_style_button(_bp_paste_btn, has_bp, COLOR_GOLD)
 
 
+func _refresh_static_labels() -> void:
+	var nerdy := _is_nerdy_mode()
+	if is_instance_valid(_save_btn):
+		_save_btn.text = "Archive" if nerdy else "Save"
+		_save_btn.tooltip_text = "Archive atelier to slot_1 (Ctrl+S)" if nerdy else "Save workshop to slot_1 (Ctrl+S)"
+	if is_instance_valid(_demolish_quick_btn):
+		_demolish_quick_btn.text = "✕ Dismantle" if nerdy else "✕ Remove"
+
+
+func _refresh_guide_button() -> void:
+	if not is_instance_valid(_guide_btn):
+		return
+	var got := 0
+	var total := 12
+	if field_guide != null:
+		if field_guide.has_method("get_unlocked_count"):
+			got = int(field_guide.get_unlocked_count())
+		if field_guide.has_method("get_total_count"):
+			total = int(field_guide.get_total_count())
+	_guide_btn.text = "💡 Guide %d/%d [G]" % [got, total]
+
+
+func _refresh_starter_tip() -> void:
+	if not is_instance_valid(_tip_banner) or not is_instance_valid(_tip_label):
+		return
+	var completed := economy_manager.completed_contracts_count if economy_manager != null else 0
+	var show_tip := (not _starter_tip_dismissed) and (game_mode != "sandbox") and (completed < STARTER_TIPS.size())
+	_tip_banner.visible = show_tip
+	if show_tip:
+		_tip_label.text = STARTER_TIPS[clampi(completed, 0, STARTER_TIPS.size() - 1)]
+	if is_instance_valid(_toast_stack):
+		_toast_stack.offset_top = 96.0 if show_tip else 62.0
+
+
 func _refresh_mode_badge() -> void:
 	if not is_instance_valid(_mode_badge):
 		return
+	var nerdy := _is_nerdy_mode()
 	if game_mode == "sandbox":
-		_mode_badge.text = "FREE SANDBOX"
+		_mode_badge.text = "SANDBOX"
 		_mode_badge.add_theme_color_override("font_color", COLOR_MINT)
 		if is_instance_valid(_mode_panel):
-			_mode_panel.add_theme_stylebox_override("panel", _make_panel_style(Color(0.07, 0.19, 0.20, 0.96), COLOR_MINT, 8, 1, 6))
+			_mode_panel.add_theme_stylebox_override("panel", _make_panel_style(Color(0.07, 0.19, 0.20, 0.96), COLOR_MINT, 8, 1, 5))
 	else:
-		_mode_badge.text = "ATELIER (TYCOON)"
+		_mode_badge.text = "ATELIER" if nerdy else "WORKSHOP"
 		_mode_badge.add_theme_color_override("font_color", COLOR_GOLD)
 		if is_instance_valid(_mode_panel):
-			_mode_panel.add_theme_stylebox_override("panel", _make_panel_style(Color(0.11, 0.16, 0.26, 0.96), COLOR_GOLD, 8, 1, 6))
+			_mode_panel.add_theme_stylebox_override("panel", _make_panel_style(Color(0.11, 0.16, 0.26, 0.96), COLOR_GOLD, 8, 1, 5))
 
 
 func _refresh_credits() -> void:
 	if economy_manager == null or not is_instance_valid(_credits_label):
 		return
+	var nerdy := _is_nerdy_mode()
+	var sym := "◈" if nerdy else "◉"
 	if economy_manager.sandbox_free_mode:
-		_credits_label.text = "◈ ∞ (%.0f)" % economy_manager.credits
+		_credits_label.text = "%s ∞ (%.0f)" % [sym, economy_manager.credits]
 	else:
-		_credits_label.text = "◈ %.1f" % economy_manager.credits
+		_credits_label.text = "%s %.1f" % [sym, economy_manager.credits]
 
 
 func _refresh_compute() -> void:
 	if economy_manager == null or not is_instance_valid(_compute_label):
 		return
+	var nerdy := _is_nerdy_mode()
 	var used: float = economy_manager.compute_used
 	var cap: float = economy_manager.get_compute_capacity()
 	var eff: float = economy_manager.get_compute_efficiency()
-	_compute_label.text = "Φ %.0f / %.0f" % [used, cap]
+	var p_sym := "Φ" if nerdy else "⚡"
+	_compute_label.text = "%s %.0f/%.0f" % [p_sym, used, cap]
 	_compute_bar.max_value = maxf(1.0, cap)
 	_compute_bar.value = minf(used, cap)
-	_eff_badge.text = "%d%%" % int(round(eff * 100.0))
+	var pct := int(round(eff * 100.0))
+	_eff_badge.text = ("%d%%" % pct) if nerdy else ("%d%% Speed" % pct)
 
 	var col := COLOR_EMERALD
 	if eff < 0.7:
@@ -671,15 +973,18 @@ func _refresh_compute() -> void:
 func _refresh_research_button() -> void:
 	if not is_instance_valid(_research_btn) or not is_instance_valid(_research_label):
 		return
+	var nerdy := _is_nerdy_mode()
+	var label_root := "Codex" if nerdy else "Upgrades"
+	var coin_sym := "◈" if nerdy else "◉"
 	var rbar_fill := StyleBoxFlat.new()
 	rbar_fill.set_corner_radius_all(2)
 
 	if research_manager == null:
-		_research_label.text = "★ Codex of Theorems [T]"
+		_research_label.text = "★ %s [T]" % label_root
 		_research_bar.value = 0.0
 		return
 	if research_manager.sandbox_unlocked:
-		_research_label.text = "★ Codex [T] · All Theorems Proved"
+		_research_label.text = "★ %s [T] · All Unlocked" % label_root
 		_research_bar.value = 1.0
 		rbar_fill.bg_color = COLOR_MINT
 		_research_bar.add_theme_stylebox_override("fill", rbar_fill)
@@ -688,7 +993,7 @@ func _refresh_research_button() -> void:
 
 	var active_id: StringName = research_manager.active_tech_id
 	if active_id == &"":
-		_research_label.text = "★ Codex [T] · Select Theorem to Study"
+		_research_label.text = "★ %s [T] · Pick a Goal" % label_root if not nerdy else "★ Codex [T] · Select Theorem"
 		_research_bar.value = 0.0
 		rbar_fill.bg_color = COLOR_GOLD
 		_research_bar.add_theme_stylebox_override("fill", rbar_fill)
@@ -697,13 +1002,14 @@ func _refresh_research_button() -> void:
 
 	var node: TechNode = research_manager.get_tech(active_id)
 	if node == null:
-		_research_label.text = "★ Codex [T]"
+		_research_label.text = "★ %s [T]" % label_root
 		_research_bar.value = 0.0
 		return
 
 	var can_done: bool = research_manager.can_complete_tech(active_id, economy_manager)
 	if can_done:
-		_research_label.text = "★ PROVE READY: %s (◈ %.0f) [T]" % [node.title, node.credit_cost]
+		var verb := "PROVE READY" if nerdy else "UNLOCK READY"
+		_research_label.text = "★ %s: %s (%s %.0f) [T]" % [verb, node.title, coin_sym, node.credit_cost]
 		_research_bar.value = 1.0
 		rbar_fill.bg_color = COLOR_EMERALD
 		_research_bar.add_theme_stylebox_override("fill", rbar_fill)
@@ -716,15 +1022,16 @@ func _refresh_research_button() -> void:
 	var req_count := node.number_requirements.size()
 	for i in range(req_count):
 		var req: Dictionary = node.number_requirements[i]
-		var lbl := str(req.get("label", req.get("target", "#")))
+		var raw_lbl := str(req.get("label", req.get("target", "#")))
+		var short_lbl := raw_lbl.replace("Value ", "")
 		var need := maxi(1, int(req.get("count", 1)))
 		var have := counts[i] if i < counts.size() else 0
 		sum_ratio += clampf(float(have) / float(need), 0.0, 1.0)
-		prog_parts.append("%s %d/%d" % [lbl, have, need])
+		prog_parts.append("%s: %d/%d" % [short_lbl, have, need])
 
 	var ratio := (sum_ratio / float(req_count)) if req_count > 0 else 0.0
-	var detail := ", ".join(prog_parts) if not prog_parts.is_empty() else "◈ %.0f" % node.credit_cost
-	_research_label.text = "Codex [T] · %s (%s)" % [node.title, detail]
+	var detail := ", ".join(prog_parts) if not prog_parts.is_empty() else ("%s %.0f" % [coin_sym, node.credit_cost])
+	_research_label.text = "★ %s · %s [T]" % [node.title, detail]
 	_research_bar.value = ratio
 	rbar_fill.bg_color = COLOR_CYAN
 	_research_bar.add_theme_stylebox_override("fill", rbar_fill)
@@ -737,37 +1044,59 @@ func _refresh_contracts() -> void:
 	for child in _contract_list.get_children():
 		child.queue_free()
 
-	_contract_header_label.text = "COMMISSIONS  (%d proved)" % economy_manager.completed_contracts_count
+	if not _active_hint_contract_id.is_empty():
+		var still_exists := false
+		for c_chk in economy_manager.active_contracts:
+			if c_chk != null and c_chk.id == _active_hint_contract_id:
+				still_exists = true
+				break
+		if not still_exists:
+			for s_chk in economy_manager.standing_orders:
+				if s_chk != null and s_chk.id == _active_hint_contract_id:
+					still_exists = true
+					break
+		if not still_exists:
+			_hide_order_hint()
+
+	var nerdy := _is_nerdy_mode()
+	if nerdy:
+		_contract_header_label.text = "COMMISSIONS  (%d proved)" % economy_manager.completed_contracts_count
+	else:
+		_contract_header_label.text = "ORDERS  (%d done)" % economy_manager.completed_contracts_count
 
 	for c in economy_manager.active_contracts:
 		if c == null:
 			continue
-		_contract_list.add_child(_create_contract_card(c, false))
+		_contract_list.add_child(_create_contract_card(c, false, nerdy))
 
 	if not economy_manager.standing_orders.is_empty():
 		var st_lbl := Label.new()
-		st_lbl.text = "STANDING PROOFS"
+		st_lbl.text = "STANDING PROOFS" if nerdy else "AUTO-SELL ORDERS"
 		st_lbl.add_theme_font_size_override("font_size", 11)
 		st_lbl.add_theme_color_override("font_color", COLOR_GOLD)
 		_contract_list.add_child(st_lbl)
 		for s in economy_manager.standing_orders:
 			if s == null:
 				continue
-			_contract_list.add_child(_create_contract_card(s, true))
+			_contract_list.add_child(_create_contract_card(s, true, nerdy))
+
+	_refresh_starter_tip()
 
 
-func _create_contract_card(c: ContractData, is_standing: bool) -> Control:
-	var badge_text := "QUOTA"
+func _create_contract_card(c: ContractData, is_standing: bool, nerdy: bool = false) -> Control:
+	var badge_text := "QUOTA" if nerdy else "ORDER"
 	var accent := COLOR_CYAN
 	if is_standing or c.kind == "standing":
-		badge_text = "STANDING"
+		badge_text = "STANDING" if nerdy else "AUTO-SELL"
 		accent = COLOR_GOLD
 	elif c.kind == "rate":
-		badge_text = "RATE"
+		badge_text = "RATE" if nerdy else "FLOW"
 		accent = COLOR_MINT
 	elif c.kind == "predicate":
-		badge_text = "THEOREM"
+		badge_text = "THEOREM" if nerdy else "SPECIAL"
 		accent = COLOR_AMETHYST
+
+	var coin_sym := "◈" if nerdy else "◉"
 
 	var card := PanelContainer.new()
 	var sb := _make_panel_style(COLOR_CARD, COLOR_BORDER, 8, 1, 8)
@@ -793,10 +1122,10 @@ func _create_contract_card(c: ContractData, is_standing: bool) -> Control:
 
 	var reward := Label.new()
 	if is_standing:
-		reward.text = "◈ %.0f/ea" % c.per_item_credits
+		reward.text = "%s %.0f/ea" % [coin_sym, c.per_item_credits]
 		reward.add_theme_color_override("font_color", COLOR_GOLD)
 	else:
-		reward.text = "+◈ %.0f" % c.reward_credits
+		reward.text = "+%s %.0f" % [coin_sym, c.reward_credits]
 		reward.add_theme_color_override("font_color", COLOR_GOLD)
 	reward.add_theme_font_size_override("font_size", 12)
 	top.add_child(reward)
@@ -814,6 +1143,28 @@ func _create_contract_card(c: ContractData, is_standing: bool) -> Control:
 	kind_lbl.add_theme_font_size_override("font_size", 9)
 	kind_lbl.add_theme_color_override("font_color", accent)
 	badge_pill.add_child(kind_lbl)
+
+	# Hoverable info (i) badge that reveals what the order needs + build hint
+	var info_btn := Button.new()
+	info_btn.text = "i"
+	info_btn.custom_minimum_size = Vector2(20, 20)
+	info_btn.focus_mode = Control.FOCUS_NONE
+	info_btn.mouse_default_cursor_shape = Control.CURSOR_HELP
+	info_btn.add_theme_font_size_override("font_size", 11)
+	var i_norm := _make_panel_style(accent.darkened(0.72), accent, 10, 1, 0)
+	var i_hov := _make_panel_style(accent.darkened(0.42), accent.lightened(0.28), 10, 2, 0)
+	info_btn.add_theme_stylebox_override("normal", i_norm)
+	info_btn.add_theme_stylebox_override("hover", i_hov)
+	info_btn.add_theme_stylebox_override("pressed", i_hov)
+	info_btn.add_theme_color_override("font_color", accent.lightened(0.25))
+	info_btn.add_theme_color_override("font_hover_color", Color.WHITE)
+	info_btn.mouse_entered.connect(func():
+		_show_order_hint(c, info_btn, accent)
+	)
+	info_btn.mouse_exited.connect(func():
+		_hide_order_hint(c.id)
+	)
+	sub.add_child(info_btn)
 
 	var prog_lbl := Label.new()
 	prog_lbl.text = c.get_progress_text()
@@ -843,7 +1194,7 @@ func _create_contract_card(c: ContractData, is_standing: bool) -> Control:
 
 
 func _get_category_display(cat: String) -> String:
-	return str(CATEGORY_DISPLAY.get(cat, cat))
+	return MathTheme.get_category_display_name(cat, _is_nerdy_mode())
 
 
 func _get_category_color(cat: String) -> Color:
@@ -967,18 +1318,29 @@ func _rebuild_tray_cards() -> void:
 		child.queue_free()
 	_tool_cards.clear()
 
+	var nerdy := _is_nerdy_mode()
 	if active_category == "Wires":
-		_add_wire_card("Conduit Mk I", "⟶", "wire", 1, true, "", "1× flow [W]", Color(0.220, 0.741, 0.973))
-		_add_wire_card("Gilded Mk II", "⟹", "wire", 2, _is_unlocked(&"wire_mk2"), "t2_conduits", "2× flow", COLOR_GOLD)
-		_add_wire_card("Prismatic Mk III", "⟾", "wire", 3, _is_unlocked(&"wire_mk3"), "t4_quantum_bus", "4× flow", COLOR_AMETHYST)
-		_add_wire_card("Orthogonal Bridge", "┼", "crossing", 1, _is_unlocked(&"crossing"), "t1_logistics", "Bridge [X]", COLOR_MINT)
-		_add_wire_card("Branch Node", "⑂", "junction", 1, true, "", "Split/Merge", COLOR_IVORY)
+		if nerdy:
+			_add_wire_card("Conduit Mk I", "⟶", "wire", 1, true, "", "1× flow [W]", Color(0.220, 0.741, 0.973))
+			_add_wire_card("Gilded Mk II", "⟹", "wire", 2, _is_unlocked(&"wire_mk2"), "t2_conduits", "2× flow", COLOR_GOLD)
+			_add_wire_card("Prismatic Mk III", "⟾", "wire", 3, _is_unlocked(&"wire_mk3"), "t4_quantum_bus", "4× flow", COLOR_AMETHYST)
+			_add_wire_card("Orthogonal Bridge", "┼", "crossing", 1, _is_unlocked(&"crossing"), "t1_logistics", "Bridge [X]", COLOR_MINT)
+			_add_wire_card("Branch Node", "⑂", "junction", 1, true, "", "Split/Merge", COLOR_IVORY)
+		else:
+			_add_wire_card("Basic Belt", "⟶", "wire", 1, true, "", "1× speed [W]", Color(0.220, 0.741, 0.973))
+			_add_wire_card("Fast Belt", "⟹", "wire", 2, _is_unlocked(&"wire_mk2"), "t2_conduits", "2× speed", COLOR_GOLD)
+			_add_wire_card("Turbo Belt", "⟾", "wire", 3, _is_unlocked(&"wire_mk3"), "t4_quantum_bus", "4× speed", COLOR_AMETHYST)
+			_add_wire_card("Belt Overpass", "┼", "crossing", 1, _is_unlocked(&"crossing"), "t1_logistics", "Cross [X]", COLOR_MINT)
+			_add_wire_card("Belt Junction", "⑂", "junction", 1, true, "", "Split/Merge", COLOR_IVORY)
 		_add_delete_card()
 		return
 
 	var reg := _get_registry()
 	var defs: Array = reg.get_buildings_by_category(active_category) if reg != null else []
 	var cat_accent := _get_category_color(active_category)
+	var emblems := MACHINE_EMBLEMS_NERDY if nerdy else MACHINE_EMBLEMS_COZY
+	var coin_sym := "◈" if nerdy else "◉"
+	var power_sym := "Φ" if nerdy else "⚡"
 
 	for d in defs:
 		if not (d is BuildingDefinition):
@@ -988,7 +1350,10 @@ func _rebuild_tray_cards() -> void:
 			continue
 		var unlocked := _is_building_def_unlocked(def)
 		var tool_key := "b:%s" % String(def.id)
-		var emblem := str(MACHINE_EMBLEMS.get(String(def.id), "◇"))
+		var emblem := str(emblems.get(String(def.id), "◇"))
+		var nn: Variant = def.get("nerdy_name")
+		var card_title := def.display_name
+		var tip_extra := ("\n(%s)" % str(nn)) if (nerdy and nn != null and not str(nn).is_empty()) else ""
 
 		var btn := Button.new()
 		btn.custom_minimum_size = Vector2(146, 80)
@@ -996,20 +1361,23 @@ func _rebuild_tray_cards() -> void:
 		btn.set_meta("locked", not unlocked)
 		btn.set_meta("accent", cat_accent)
 
-		var cost_str := "FREE" if (economy_manager != null and economy_manager.sandbox_free_mode) else "◈ %.0f" % def.build_cost_credits
-		var flux_str := "+%.0f Φ" % (-def.compute_draw) if def.compute_draw < 0.0 else "Φ %.1f" % def.compute_draw
+		var cost_str := "FREE" if (economy_manager != null and economy_manager.sandbox_free_mode) else ("%s %.0f" % [coin_sym, def.build_cost_credits])
+		var flux_str := "+%.0f %s" % [-def.compute_draw, power_sym] if def.compute_draw < 0.0 else ("%s %.1f" % [power_sym, def.compute_draw])
 		var fp_str := "%d×%d" % [def.footprint.x, def.footprint.y]
 
 		if unlocked:
-			_populate_tool_card(btn, emblem, def.display_name, cost_str, flux_str, fp_str, cat_accent, false)
-			btn.tooltip_text = "%s\n%s" % [def.display_name, def.description]
+			_populate_tool_card(btn, emblem, card_title, cost_str, flux_str, fp_str, cat_accent, false)
+			btn.tooltip_text = "%s%s\n%s" % [card_title, tip_extra, def.description]
 			btn.pressed.connect(func(): building_tool_selected.emit(def.id))
 		else:
 			var req_name := _get_tech_title(def.required_tech)
-			_populate_tool_card(btn, "🔒", def.display_name, req_name, "", fp_str, cat_accent, true)
-			btn.tooltip_text = "Requires Theorem: %s\n%s" % [req_name, def.description]
+			_populate_tool_card(btn, "🔒", card_title, req_name, "", fp_str, cat_accent, true)
+			btn.tooltip_text = "Requires %s: %s\n%s" % ["Theorem" if nerdy else "Upgrade", req_name, def.description]
 			btn.pressed.connect(func():
-				push_toast("Prove '%s' in the Codex [T]" % req_name, "warning")
+				if nerdy:
+					push_toast("Prove '%s' in the Codex [T]" % req_name, "warning")
+				else:
+					push_toast("Unlock '%s' in Upgrades [T]" % req_name, "warning")
 			)
 
 		_style_tool_card(btn, tool_key == active_tool_key, cat_accent, not unlocked)
@@ -1018,6 +1386,7 @@ func _rebuild_tray_cards() -> void:
 
 
 func _add_wire_card(label: String, emblem: String, kind: String, tier: int, unlocked: bool, req_tech_id: String, subtitle: String, accent: Color) -> void:
+	var nerdy := _is_nerdy_mode()
 	var tool_key := "w:%s:%d" % [kind, tier]
 	var btn := Button.new()
 	btn.custom_minimum_size = Vector2(140, 80)
@@ -1031,7 +1400,10 @@ func _add_wire_card(label: String, emblem: String, kind: String, tier: int, unlo
 		var req_title := _get_tech_title(StringName(req_tech_id))
 		_populate_tool_card(btn, "🔒", label, req_title, "", "T%d" % tier, accent, true)
 		btn.pressed.connect(func():
-			push_toast("Prove '%s' in the Codex [T]" % req_title, "warning")
+			if nerdy:
+				push_toast("Prove '%s' in the Codex [T]" % req_title, "warning")
+			else:
+				push_toast("Unlock '%s' in Upgrades [T]" % req_title, "warning")
 		)
 	_style_tool_card(btn, tool_key == active_tool_key, accent, not unlocked)
 	_tray_cards_row.add_child(btn)
@@ -1039,12 +1411,13 @@ func _add_wire_card(label: String, emblem: String, kind: String, tier: int, unlo
 
 
 func _add_delete_card() -> void:
+	var nerdy := _is_nerdy_mode()
 	var btn := Button.new()
 	btn.custom_minimum_size = Vector2(132, 80)
 	btn.focus_mode = Control.FOCUS_NONE
 	btn.set_meta("locked", false)
 	btn.set_meta("accent", COLOR_RED)
-	_populate_tool_card(btn, "✕", "Dismantle", "75% ◈ refund", "Del", "", COLOR_RED, false)
+	_populate_tool_card(btn, "✕", "Dismantle" if nerdy else "Remove", "75% ◈ refund" if nerdy else "75% ◉ refund", "Del", "", COLOR_RED, false)
 	btn.pressed.connect(func(): delete_tool_selected.emit())
 	_style_tool_card(btn, active_tool_key == "delete", COLOR_RED, false)
 	_tray_cards_row.add_child(btn)
@@ -1107,11 +1480,14 @@ func _update_speed_buttons() -> void:
 func push_toast(text: String, level: String = "info") -> void:
 	if not is_instance_valid(_toast_stack):
 		return
-	while _toast_stack.get_child_count() >= 5:
-		_toast_stack.get_child(0).queue_free()
+	while _toast_stack.get_child_count() >= 3:
+		var oldest := _toast_stack.get_child(0)
+		_toast_stack.remove_child(oldest)
+		oldest.queue_free()
 
+	var nerdy := _is_nerdy_mode()
 	var accent := COLOR_CYAN
-	var glyph := "◈"
+	var glyph := "◈" if nerdy else "◉"
 	match level:
 		"success":
 			accent = COLOR_EMERALD
@@ -1121,7 +1497,7 @@ func push_toast(text: String, level: String = "info") -> void:
 			glyph = "★"
 		"error":
 			accent = COLOR_RED
-			glyph = "∅"
+			glyph = "∅" if nerdy else "✨"
 
 	var panel := PanelContainer.new()
 	panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -1175,7 +1551,10 @@ func _on_contract_updated(_contract_id: String) -> void:
 
 func _on_contract_completed(_contract_id: String, reward: float) -> void:
 	_contracts_dirty = true
-	push_toast("Commission Proved! +◈ %.0f Proofs" % reward, "success")
+	if _is_nerdy_mode():
+		push_toast("Commission Proved! +◈ %.0f Proofs" % reward, "success")
+	else:
+		push_toast("Order Complete! +◉ %.0f Coins" % reward, "success")
 
 
 func _on_research_progress_changed(_tech_id: StringName) -> void:
@@ -1188,11 +1567,26 @@ func _on_active_tech_changed(_tech_id: StringName) -> void:
 
 func _on_tech_unlocked(tech_id: StringName) -> void:
 	var title := _get_tech_title(tech_id)
-	push_toast("Theorem Proved: %s" % title, "success")
+	if _is_nerdy_mode():
+		push_toast("Theorem Proved: %s" % title, "success")
+	else:
+		push_toast("Upgrade Unlocked: %s" % title, "success")
 	_refresh_research_button()
 	_rebuild_tray_cards()
 	_refresh_compute()
 	_contracts_dirty = true
+
+
+func _on_nerdy_mode_changed(_enabled: bool) -> void:
+	refresh_all()
+
+
+func _on_aha_sticker_unlocked(_id: StringName, _title: String, _math_name: String, _blurb: String) -> void:
+	_refresh_guide_button()
+
+
+func _on_onboarding_step_changed(_step: int) -> void:
+	_refresh_starter_tip()
 
 
 func _on_game_speed_changed(spd: float) -> void:
@@ -1218,3 +1612,12 @@ func _get_registry() -> Node:
 	if tree != null and tree.root != null:
 		return tree.root.get_node_or_null("GameRegistry")
 	return null
+
+
+func _is_nerdy_mode() -> bool:
+	var tree := get_tree()
+	if tree != null and tree.root != null:
+		var sm := tree.root.get_node_or_null("SaveManager")
+		if sm != null and sm.get("nerdy_mode") != null:
+			return bool(sm.get("nerdy_mode"))
+	return false

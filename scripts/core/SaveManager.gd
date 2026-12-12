@@ -12,6 +12,7 @@ var pending_mode: String = "tycoon" # "tycoon" | "sandbox"
 var pending_load_slot: String = ""
 var defense_mode_enabled: bool = false
 var autosave_enabled: bool = true
+var nerdy_mode: bool = false
 
 
 func _ready() -> void:
@@ -193,10 +194,19 @@ func set_autosave_enabled(enabled: bool) -> void:
 	save_settings()
 
 
+func set_nerdy_mode(enabled: bool) -> void:
+	nerdy_mode = enabled
+	save_settings()
+	var events := _get_events()
+	if events != null:
+		events.nerdy_mode_changed.emit(enabled)
+
+
 func save_settings() -> bool:
 	return _atomic_write_json(SETTINGS_PATH, {
 		"defense_mode_enabled": defense_mode_enabled,
 		"autosave_enabled": autosave_enabled,
+		"nerdy_mode": nerdy_mode,
 	})
 
 
@@ -211,6 +221,7 @@ func _load_settings() -> void:
 	if parsed is Dictionary:
 		defense_mode_enabled = bool(parsed.get("defense_mode_enabled", false))
 		autosave_enabled = bool(parsed.get("autosave_enabled", true))
+		nerdy_mode = bool(parsed.get("nerdy_mode", false))
 
 
 func _get_events() -> Node:

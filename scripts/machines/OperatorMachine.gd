@@ -71,7 +71,7 @@ func _on_sim_tick(_tick: int, efficiency: float) -> void:
 		last_result_str = res.display_short(6)
 		if res.is_error():
 			status = Status.ERROR
-			status_message = res.canonical_key()
+			status_message = ThemePal.format_error_hiccup(res, ThemePal.is_nerdy_mode(self))
 		push_output_at_port(out_ports[0], res)
 	else:
 		var a: MathValue = input_buffers[in_ports[0]].pop_front()
@@ -83,7 +83,8 @@ func _on_sim_tick(_tick: int, efficiency: float) -> void:
 			last_result_str = "%s r%s" % [q.display_short(3), r.display_short(3)]
 			if q.is_error() or r.is_error():
 				status = Status.ERROR
-				status_message = q.canonical_key()
+				var err_mv: MathValue = q if q.is_error() else r
+				status_message = ThemePal.format_error_hiccup(err_mv, ThemePal.is_nerdy_mode(self))
 			push_output_at_port(out_ports[0], q)
 			push_output_at_port(out_ports[1], r)
 		else:
@@ -91,7 +92,7 @@ func _on_sim_tick(_tick: int, efficiency: float) -> void:
 			last_result_str = res.display_short(6)
 			if res.is_error():
 				status = Status.ERROR
-				status_message = res.canonical_key()
+				status_message = ThemePal.format_error_hiccup(res, ThemePal.is_nerdy_mode(self))
 			push_output_at_port(out_ports[0], res)
 
 
@@ -135,7 +136,7 @@ func _get_display_symbol() -> String:
 		"MOD": return "%"
 		"POW": return "aᵇ"
 		"SQRT": return "√"
-		"GCD": return "gcd"
+		"GCD": return "gcd" if ThemePal.is_nerdy_mode(self) else "⊞"
 		_: return op
 
 

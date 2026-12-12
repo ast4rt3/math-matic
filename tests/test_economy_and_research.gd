@@ -9,6 +9,8 @@ const _TechNode := preload("res://scripts/research/TechNode.gd")
 const _ResearchManager := preload("res://scripts/research/ResearchManager.gd")
 const _ContractData := preload("res://scripts/economy/ContractData.gd")
 const _EconomyManager := preload("res://scripts/economy/EconomyManager.gd")
+const _FieldGuideManager := preload("res://scripts/core/FieldGuideManager.gd")
+const _SaveManagerScript := preload("res://scripts/core/SaveManager.gd")
 
 var _failures: Array[String] = []
 var _passed: int = 0
@@ -23,13 +25,17 @@ func _run_all() -> void:
 	_test_game_registry()
 	_test_spot_market_pricing_and_bonuses()
 	_test_saturation_decay_and_recovery()
-	_test_error_disposal_penalty()
+	_test_error_scrap_bin_payout()
+	_test_cozy_flow_streak_and_starter_orders()
 	_test_compute_budget_and_efficiency()
 	_test_quota_and_predicate_contracts()
 	_test_sustained_rate_contract()
 	_test_standing_orders_and_slot_expansion()
 	_test_research_dag_and_modifiers()
+	_test_stage_5_6_upgrades()
 	_test_research_sandbox_unlock()
+	_test_field_guide_manager()
+	_test_nerdy_mode_settings()
 	_test_serialize_deserialize_roundtrips()
 
 	if _failures.is_empty():
@@ -69,6 +75,21 @@ func _test_game_events() -> void:
 	events.notification_posted.connect(func(t: String, l: String): notif.append([t, l]))
 	events.post_notification("Unlocked!", "success")
 	_assert(notif.size() == 1 and notif[0][0] == "Unlocked!" and notif[0][1] == "success", "GameEvents post_notification emits")
+
+	var nerdy_log: Array = []
+	events.nerdy_mode_changed.connect(func(en: bool): nerdy_log.append(en))
+	events.nerdy_mode_changed.emit(true)
+	_assert(nerdy_log.size() == 1 and nerdy_log[0] == true, "GameEvents nerdy_mode_changed signal emits")
+
+	var aha_log: Array = []
+	events.aha_sticker_unlocked.connect(func(sid: StringName, t: String, m: String, b: String): aha_log.append([sid, t, m, b]))
+	events.aha_sticker_unlocked.emit(&"aha_addition", "Combining Piles", "Addition (+)", "Test blurb")
+	_assert(aha_log.size() == 1 and aha_log[0][0] == &"aha_addition", "GameEvents aha_sticker_unlocked signal emits")
+
+	var ob_log: Array = []
+	events.onboarding_step_changed.connect(func(step: int): ob_log.append(step))
+	events.onboarding_step_changed.emit(2)
+	_assert(ob_log.size() == 1 and ob_log[0] == 2, "GameEvents onboarding_step_changed signal emits")
 	events.free()
 
 
@@ -79,14 +100,17 @@ func _test_game_registry() -> void:
 	reg.reload_all()
 
 	var techs: Array[_TechNode] = reg.get_all_techs()
-	_assert(techs.size() == 15, "GameRegistry fallback provides 15 default tech nodes (got %d)" % techs.size())
+	_assert(techs.size() == 17, "GameRegistry fallback provides 17 default tech nodes (got %d)" % techs.size())
 	_assert(reg.get_tech(&"t0_basics") != null, "GameRegistry indexes t0_basics")
 	_assert(reg.get_tech(&"t4_formula_3") != null, "GameRegistry indexes t4_formula_3")
+	_assert(reg.get_tech(&"t5_pulse_flow") != null, "GameRegistry indexes t5_pulse_flow")
+	_assert(reg.get_tech(&"t6_prism_vault") != null, "GameRegistry indexes t6_prism_vault")
 
 	var recipes: Array = reg.get_all_recipes()
 	_assert(recipes.size() == 10, "GameRegistry fallback provides 10 preset recipes (got %d)" % recipes.size())
 	var pyth = reg.get_recipe(&"pythagorean")
 	_assert(pyth != null and str(pyth.get("expression")) == "sqrt(a^2 + b^2)", "GameRegistry indexes Pythagorean preset recipe")
+	_assert(pyth != null and str(pyth.get("title")) == "Corner Distance", "GameRegistry uses cozy preset recipe title")
 	reg.free()
 
 
@@ -153,14 +177,36 @@ func _test_saturation_decay_and_recovery() -> void:
 	econ.free()
 
 
-func _test_error_disposal_penalty() -> void:
+func _test_error_scrap_bin_payout() -> void:
 	var econ := _EconomyManager.new()
 	econ.credits = 50.0
 	var err_val := _MathValue.from_error(_MathValue.ErrorCode.DIV_ZERO, 3)
+	_assert_approx(econ.estimate_spot_price(err_val), 1.0, 1e-5, "Error item spot estimate pays +1.0 Coin Scrap Bin")
 	var res: Dictionary = econ.on_number_delivered(err_val)
-	_assert_approx(float(res["sold_for"]), -2.0, 1e-5, "Error item incurs -$2.0 disposal penalty")
-	_assert_approx(econ.credits, 48.0, 1e-5, "Credits reduced by $2.0 on error delivery")
+	_assert_approx(float(res["sold_for"]), 1.0, 1e-5, "Error item pays +1.0 Coin Fizzle Scrap")
+	_assert_approx(econ.credits, 51.0, 1e-5, "Credits increased by +1.0 on Fizzle Scrap delivery")
 	_assert(int(econ.core_inventory.get("ERR:DIV0", 0)) == 1, "Error recorded in core inventory")
+	econ.free()
+
+
+func _test_cozy_flow_streak_and_starter_orders() -> void:
+	var econ := _EconomyManager.new()
+	econ.ensure_contracts_filled()
+	_assert(econ.active_contracts.size() == 3, "Fresh Tycoon start populates 3 guided starter orders")
+	_assert(econ.active_contracts[0].id == "starter_1" and econ.active_contracts[0].target_count == 8, "starter_1 ships 8x 2")
+	_assert(econ.active_contracts[1].id == "starter_2" and econ.active_contracts[1].target_count == 12, "starter_2 ships 12x 4")
+	_assert(econ.active_contracts[2].id == "starter_3" and econ.active_contracts[2].target_count == 15, "starter_3 ships 15x 6")
+	_assert_approx(econ.flow_streak_mult, 1.0, 1e-5, "Flow streak starts at 1.0x")
+
+	# Deliver 12 numbers over 4.8s to reach max 1.35x steady flow streak
+	for i in range(12):
+		econ.on_number_delivered(_MathValue.from_int(10 + i))
+		econ.tick_economy(0.4)
+	_assert_approx(econ.flow_streak_mult, 1.35, 1e-4, "Steady 6s flow reaches 1.35x bonus multiplier")
+
+	# After 6.5s of idle time, flow streak resets to 1.0x
+	econ.tick_economy(6.5)
+	_assert_approx(econ.flow_streak_mult, 1.0, 1e-5, "Flow streak returns to 1.0x after 6s window expires")
 	econ.free()
 
 
@@ -182,8 +228,8 @@ func _test_compute_budget_and_efficiency() -> void:
 
 	# Adding building bonus + research bonus increases capacity
 	econ.compute_bonus = 40.0
-	rm.unlock_all_for_sandbox() # +30 + 50 + 100 = +180 research compute bonus
-	_assert_approx(econ.get_compute_capacity(), 270.0, 1e-5, "Compute capacity sums base + building + research bonuses")
+	rm.unlock_all_for_sandbox() # +30 + 50 + 100 + 60 + 80 = +320 research compute bonus
+	_assert_approx(econ.get_compute_capacity(), 410.0, 1e-5, "Compute capacity sums base + building + research bonuses")
 
 	econ.free()
 	rm.free()
@@ -375,17 +421,124 @@ func _test_research_dag_and_modifiers() -> void:
 	rm.free()
 
 
+func _test_stage_5_6_upgrades() -> void:
+	var rm := _ResearchManager.new()
+	var econ := _EconomyManager.new()
+	econ.credits = 5000.0
+
+	_assert(not rm.can_start_tech(&"t5_pulse_flow"), "t5_pulse_flow locked before prereqs")
+	_assert(not rm.can_start_tech(&"t6_prism_vault"), "t6_prism_vault locked before prereqs")
+
+	# Unlock prereqs for t5_pulse_flow
+	rm.unlocked_techs[&"t3_sequences"] = true
+	rm.unlocked_techs[&"t3_formula_2"] = true
+	_assert(rm.can_start_tech(&"t5_pulse_flow"), "t5_pulse_flow available with t3_sequences + t3_formula_2")
+	_assert(rm.set_active_tech(&"t5_pulse_flow"), "Set active tech to t5_pulse_flow")
+	for _i in range(40):
+		_assert(rm.on_number_delivered(_MathValue.from_int(13)), "Prime > 10 advances t5_pulse_flow")
+	_assert(rm.try_complete_tech(&"t5_pulse_flow", econ), "Completes t5_pulse_flow (900 Coins)")
+	_assert(rm.is_building_unlocked(&"batch_sampler"), "t5_pulse_flow unlocks batch_sampler")
+	_assert(rm.is_building_unlocked(&"speed_sensor"), "t5_pulse_flow unlocks speed_sensor")
+	_assert(rm.is_building_unlocked(&"flow_tank"), "t5_pulse_flow unlocks flow_tank")
+	_assert(rm.is_building_unlocked(&"memory_step"), "t5_pulse_flow unlocks memory_step")
+	_assert_approx(rm.get_bonus_compute(), 110.0, 1e-5, "t3_formula_2 (+50) + t5_pulse_flow (+60) = 110 compute bonus")
+
+	# Unlock prereq t3_powers for t6_prism_vault
+	rm.unlocked_techs[&"t3_powers"] = true
+	_assert(rm.can_start_tech(&"t6_prism_vault"), "t6_prism_vault available with t5_pulse_flow + t3_powers")
+	_assert(rm.set_active_tech(&"t6_prism_vault"), "Set active tech to t6_prism_vault")
+	for _i in range(50):
+		_assert(rm.on_number_delivered(_MathValue.from_int(100)), "Exact 100 advances t6_prism_vault")
+	_assert(rm.try_complete_tech(&"t6_prism_vault", econ), "Completes t6_prism_vault (1400 Coins)")
+	_assert(rm.is_building_unlocked(&"belt_blender"), "t6_prism_vault unlocks belt_blender")
+	_assert(rm.is_building_unlocked(&"vault_scrambler"), "t6_prism_vault unlocks vault_scrambler")
+	_assert_approx(rm.get_bonus_compute(), 190.0, 1e-5, "t6_prism_vault adds +80 compute bonus (total 190)")
+
+	econ.free()
+	rm.free()
+
+
 func _test_research_sandbox_unlock() -> void:
 	var rm := _ResearchManager.new()
 	rm.unlock_all_for_sandbox()
 	_assert(rm.is_tech_unlocked(&"t4_formula_3"), "Sandbox unlocks T4 formula lab")
 	_assert(rm.is_tech_unlocked(&"t4_quantum_bus"), "Sandbox unlocks T4 quantum bus")
 	_assert(rm.is_tech_unlocked(&"t4_defense"), "Sandbox unlocks T4 defense")
+	_assert(rm.is_tech_unlocked(&"t5_pulse_flow"), "Sandbox unlocks Stage 5 Pulse & Flow Mill")
+	_assert(rm.is_tech_unlocked(&"t6_prism_vault"), "Sandbox unlocks Stage 6 Prism & Vault Works")
 	_assert(rm.get_formula_complexity_cap() == 30, "Sandbox cap reaches 30")
 	_assert(rm.is_digit_unlocked(-1), "Sandbox unlocks -1 digit")
 	_assert(rm.is_building_unlocked(&"turret"), "Sandbox unlocks turret")
+	_assert(rm.is_building_unlocked(&"belt_blender"), "Sandbox unlocks belt_blender")
 	_assert(rm.get_unlocked_formula_ops().has(&"sin"), "Sandbox unlocks transcendental ops")
 	rm.free()
+
+
+func _test_field_guide_manager() -> void:
+	var fg := _FieldGuideManager.new()
+	_assert(fg.get_total_count() == 12, "FieldGuideManager defines 12 Aha! stickers")
+	_assert(fg.get_unlocked_count() == 0, "All stickers start locked")
+
+	var unlocked_events: Array = []
+	fg.sticker_unlocked.connect(func(sid: StringName, title: String, math_name: String, _blurb: String):
+		unlocked_events.append([sid, title, math_name])
+	)
+
+	# Auto-tracking on_number_delivered: Fizzle unlocks immediately (target 1)
+	fg.on_number_delivered(_MathValue.from_error(_MathValue.ErrorCode.DIV_ZERO))
+	_assert(fg.is_unlocked(&"aha_fizzle"), "Delivering a Fizzle Cube unlocks aha_fizzle")
+	_assert(fg.get_unlocked_count() == 1, "Unlocked count increments to 1")
+
+	# Auto-tracking primes, fractions, negatives
+	for _i in range(10):
+		fg.on_number_delivered(_MathValue.from_int(13))
+	_assert(fg.is_unlocked(&"aha_primes"), "10 prime deliveries unlock aha_primes")
+
+	for _i in range(10):
+		fg.on_number_delivered(_MathValue.from_rational(-3, 4))
+	_assert(fg.is_unlocked(&"aha_fractions"), "10 rational deliveries unlock aha_fractions")
+	_assert(fg.is_unlocked(&"aha_negatives"), "10 negative deliveries unlock aha_negatives")
+
+	# Direct event recording (matrix blender: target 8)
+	fg.record_event(&"aha_matrix", 7)
+	_assert(not fg.is_unlocked(&"aha_matrix"), "aha_matrix stays locked at 7/8")
+	fg.record_event(&"aha_matrix", 1)
+	_assert(fg.is_unlocked(&"aha_matrix"), "aha_matrix unlocks at 8/8")
+	_assert(unlocked_events.size() == 5, "sticker_unlocked fired once per newly unlocked sticker")
+
+	var all_stickers: Array[Dictionary] = fg.get_all_stickers()
+	_assert(all_stickers.size() == 12, "get_all_stickers returns 12 entries")
+	var first_s: Dictionary = all_stickers[0]
+	_assert(first_s.has("id") and first_s.has("title") and first_s.has("math_name") and first_s.has("target") and first_s.has("current") and first_s.has("unlocked"), "Sticker view includes UI contract fields")
+
+	# Serialize / deserialize roundtrip
+	var saved: Dictionary = fg.serialize()
+	var fg2 := _FieldGuideManager.new()
+	fg2.deserialize(saved)
+	_assert(fg2.get_unlocked_count() == 5, "FieldGuideManager deserialize restores unlocked count")
+	_assert(fg2.is_unlocked(&"aha_matrix") and fg2.is_unlocked(&"aha_fizzle"), "FieldGuideManager deserialize restores unlocked IDs")
+	_assert(not fg2.is_unlocked(&"aha_derivative"), "FieldGuideManager deserialize preserves locked IDs")
+
+	fg.free()
+	fg2.free()
+
+
+func _test_nerdy_mode_settings() -> void:
+	var sm: Node = _SaveManagerScript.new()
+	var prev_nerdy: bool = sm.nerdy_mode
+	_assert(sm.nerdy_mode == false, "SaveManager.nerdy_mode defaults to false")
+
+	sm.set_nerdy_mode(true)
+	_assert(sm.nerdy_mode == true, "set_nerdy_mode(true) updates property")
+
+	var sm2: Node = _SaveManagerScript.new()
+	sm2._load_settings()
+	_assert(sm2.nerdy_mode == true, "nerdy_mode persists in user://settings.json")
+
+	# Restore clean default
+	sm.set_nerdy_mode(prev_nerdy)
+	sm.free()
+	sm2.free()
 
 
 func _test_serialize_deserialize_roundtrips() -> void:

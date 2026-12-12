@@ -28,28 +28,45 @@ const COL_SPACING := 284.0
 const ROW_SPACING := 194.0
 const CANVAS_PAD := Vector2(30.0, 58.0)
 
-const TIER_HEADERS: Array[Dictionary] = [
+const TIER_HEADERS_COZY: Array[Dictionary] = [
+	{"col": 0, "title": "STAGE 1 · GARAGE", "color": COLOR_GOLD},
+	{"col": 1, "title": "STAGE 2 · BAKERY", "color": COLOR_CYAN},
+	{"col": 2, "title": "STAGE 3 · WORKSHOP", "color": COLOR_MINT},
+	{"col": 3, "title": "STAGE 4 · PLANT", "color": COLOR_AMETHYST},
+	{"col": 4, "title": "STAGE 5 · FLOW MILL", "color": COLOR_IVORY},
+	{"col": 5, "title": "STAGE 6 · PRISM WORKS", "color": COLOR_EMERALD},
+]
+
+const TIER_HEADERS_NERDY: Array[Dictionary] = [
 	{"col": 0, "title": "TIER 0 · AXIOMS", "color": COLOR_GOLD},
 	{"col": 1, "title": "TIER I · ARITHMETIC", "color": COLOR_CYAN},
 	{"col": 2, "title": "TIER II · SYNTHESIS", "color": COLOR_MINT},
 	{"col": 3, "title": "TIER III · ANALYSIS", "color": COLOR_AMETHYST},
-	{"col": 4, "title": "TIER IV · MASTERY", "color": COLOR_IVORY},
+	{"col": 4, "title": "TIER IV · DYNAMICS", "color": COLOR_IVORY},
+	{"col": 5, "title": "TIER V · PRISM MASTERY", "color": COLOR_EMERALD},
 ]
 
-const ROMAN_TIERS: Array[String] = ["0", "I", "II", "III", "IV"]
+const STAGE_BADGES_COZY: Array[String] = ["S1", "S2", "S3", "S4", "S5", "S6"]
+const ROMAN_TIERS: Array[String] = ["0", "I", "II", "III", "IV", "V"]
 
 var economy_manager: EconomyManager = null
 var research_manager: ResearchManager = null
 
 var _ui_built: bool = false
 var _connected_events: bool = false
+var _title_label: Label = null
+var _subtitle_label: Label = null
+var _legend_done_label: Label = null
+var _legend_active_label: Label = null
 var _credits_label: Label = null
+var _graph_root: Control = null
 var _dag_canvas: _DagCanvas = null
 var _cards_layer: Control = null
 
 
 class _DagCanvas extends Control:
 	var edges: Array[Dictionary] = []
+	var nerdy_mode: bool = false
 
 	func _draw() -> void:
 		var sz := size
@@ -73,9 +90,10 @@ class _DagCanvas extends Control:
 			draw_line(Vector2(0.0, y), Vector2(sz.x, y), major_col if is_maj else minor_col, 1.0)
 			y += 32.0
 
-		# Tier Roman Numeral Column Headers + subtle vertical separators
+		# Stage / Tier Column Headers + subtle vertical separators
 		var font := ThemeDB.fallback_font
-		for th in TIER_HEADERS:
+		var headers := TIER_HEADERS_NERDY if nerdy_mode else TIER_HEADERS_COZY
+		for th in headers:
 			var col_i: int = int(th["col"])
 			var cx: float = CANVAS_PAD.x + float(col_i) * COL_SPACING
 			var h_col: Color = th["color"]
@@ -140,6 +158,8 @@ func setup(p_economy: EconomyManager, p_research: ResearchManager) -> void:
 			events.tech_unlocked.connect(_on_tech_event)
 			events.research_progress_changed.connect(_on_tech_event)
 			events.credits_changed.connect(_on_credits_event)
+			if events.has_signal("nerdy_mode_changed"):
+				events.connect("nerdy_mode_changed", _on_nerdy_mode_changed)
 		if research_manager != null and not research_manager.active_tech_changed.is_connected(_on_active_changed):
 			research_manager.active_tech_changed.connect(_on_active_changed)
 
@@ -207,23 +227,23 @@ func _build_shell() -> void:
 	title_box.add_theme_constant_override("separation", 1)
 	hdr.add_child(title_box)
 
-	var title := Label.new()
-	title.text = "THE CODEX OF THEOREMS"
-	title.add_theme_font_size_override("font_size", 22)
-	title.add_theme_color_override("font_color", COLOR_GOLD)
-	title_box.add_child(title)
+	_title_label = Label.new()
+	_title_label.text = "★ WORKSHOP UPGRADES"
+	_title_label.add_theme_font_size_override("font_size", 22)
+	_title_label.add_theme_color_override("font_color", COLOR_GOLD)
+	title_box.add_child(_title_label)
 
-	var subtitle := Label.new()
-	subtitle.text = "Study theorems, deliver required proofs to the Origin Nexus, and advance your Analytical Factory."
-	subtitle.add_theme_font_size_override("font_size", 11)
-	subtitle.add_theme_color_override("font_color", COLOR_MUTED)
-	title_box.add_child(subtitle)
+	_subtitle_label = Label.new()
+	_subtitle_label.text = "Track goals, ship requested numbers to your Delivery Box, and unlock new workshop gizmos."
+	_subtitle_label.add_theme_font_size_override("font_size", 11)
+	_subtitle_label.add_theme_color_override("font_color", COLOR_MUTED)
+	title_box.add_child(_subtitle_label)
 
 	var legend_row := HBoxContainer.new()
 	legend_row.add_theme_constant_override("separation", 10)
 	hdr.add_child(legend_row)
-	_add_legend_chip(legend_row, "● Proved", COLOR_EMERALD)
-	_add_legend_chip(legend_row, "● Studying", COLOR_CYAN)
+	_legend_done_label = _add_legend_chip(legend_row, "● Unlocked", COLOR_EMERALD)
+	_legend_active_label = _add_legend_chip(legend_row, "● Tracking", COLOR_CYAN)
 	_add_legend_chip(legend_row, "● Available", COLOR_HIGHLIGHT)
 	_add_legend_chip(legend_row, "● Locked", COLOR_MUTED)
 
@@ -232,7 +252,7 @@ func _build_shell() -> void:
 	hdr.add_child(proof_pill)
 
 	_credits_label = Label.new()
-	_credits_label.text = "◈ 100.0"
+	_credits_label.text = "◉ 100.0 Coins"
 	_credits_label.add_theme_font_size_override("font_size", 16)
 	_credits_label.add_theme_color_override("font_color", COLOR_GOLD)
 	proof_pill.add_child(_credits_label)
@@ -253,36 +273,39 @@ func _build_shell() -> void:
 	scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	vbox.add_child(scroll)
 
-	var graph_root := Control.new()
-	graph_root.name = "GraphRoot"
-	graph_root.custom_minimum_size = Vector2(
-		CANVAS_PAD.x * 2.0 + COL_SPACING * 4.0 + CARD_SIZE.x,
+	_graph_root = Control.new()
+	_graph_root.name = "GraphRoot"
+	_graph_root.custom_minimum_size = Vector2(
+		CANVAS_PAD.x * 2.0 + COL_SPACING * 5.0 + CARD_SIZE.x,
 		CANVAS_PAD.y + 32.0 + ROW_SPACING * 3.0 + CARD_SIZE.y
 	)
-	scroll.add_child(graph_root)
+	scroll.add_child(_graph_root)
 
 	_dag_canvas = _DagCanvas.new()
 	_dag_canvas.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_dag_canvas.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	graph_root.add_child(_dag_canvas)
+	_graph_root.add_child(_dag_canvas)
 
 	_cards_layer = Control.new()
 	_cards_layer.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_cards_layer.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	graph_root.add_child(_cards_layer)
+	_graph_root.add_child(_cards_layer)
 
 
-func _add_legend_chip(parent: HBoxContainer, label_text: String, col: Color) -> void:
+func _add_legend_chip(parent: HBoxContainer, label_text: String, col: Color) -> Label:
 	var lbl := Label.new()
 	lbl.text = label_text
 	lbl.add_theme_font_size_override("font_size", 11)
 	lbl.add_theme_color_override("font_color", col)
 	parent.add_child(lbl)
+	return lbl
 
 
 func rebuild() -> void:
 	if research_manager == null or not is_instance_valid(_cards_layer):
 		return
+	var nerdy := _is_nerdy_mode()
+	_update_header_copy(nerdy)
 	_update_header_credits()
 
 	for child in _cards_layer.get_children():
@@ -290,19 +313,29 @@ func rebuild() -> void:
 
 	var techs: Array[TechNode] = research_manager.get_all_techs()
 	var pos_by_id: Dictionary = {} # StringName -> Vector2
+	var max_col: int = 5
+	var max_row: int = 3
 
 	for node in techs:
 		if node == null:
 			continue
+		max_col = maxi(max_col, int(ceil(node.grid_pos.x)))
+		max_row = maxi(max_row, int(ceil(node.grid_pos.y)))
 		var card_pos := Vector2(
 			CANVAS_PAD.x + node.grid_pos.x * COL_SPACING,
 			CANVAS_PAD.y + node.grid_pos.y * ROW_SPACING
 		)
 		pos_by_id[node.id] = card_pos
-		var card := _create_tech_card(node)
+		var card := _create_tech_card(node, nerdy)
 		card.position = card_pos
 		card.size = CARD_SIZE
 		_cards_layer.add_child(card)
+
+	if is_instance_valid(_graph_root):
+		_graph_root.custom_minimum_size = Vector2(
+			CANVAS_PAD.x * 2.0 + COL_SPACING * float(max_col) + CARD_SIZE.x,
+			CANVAS_PAD.y + 32.0 + ROW_SPACING * float(max_row) + CARD_SIZE.y
+		)
 
 	var edges: Array[Dictionary] = []
 	for node in techs:
@@ -342,11 +375,12 @@ func rebuild() -> void:
 				"glow": glow,
 			})
 
+	_dag_canvas.nerdy_mode = nerdy
 	_dag_canvas.edges = edges
 	_dag_canvas.queue_redraw()
 
 
-func _create_tech_card(node: TechNode) -> PanelContainer:
+func _create_tech_card(node: TechNode, nerdy: bool = false) -> PanelContainer:
 	var unlocked := research_manager.is_tech_unlocked(node.id)
 	var is_active := research_manager.active_tech_id == node.id
 	var available := research_manager.can_start_tech(node.id)
@@ -380,18 +414,18 @@ func _create_tech_card(node: TechNode) -> PanelContainer:
 	vbox.add_theme_constant_override("separation", 5)
 	card.add_child(vbox)
 
-	# Top line: Roman Tier Pill + Theorem Title
+	# Top line: Stage/Tier Pill + Upgrade Title
 	var hdr := HBoxContainer.new()
 	hdr.add_theme_constant_override("separation", 6)
 	vbox.add_child(hdr)
 
-	var roman := ROMAN_TIERS[clampi(node.tier, 0, ROMAN_TIERS.size() - 1)]
+	var badge_str := ROMAN_TIERS[clampi(node.tier, 0, ROMAN_TIERS.size() - 1)] if nerdy else STAGE_BADGES_COZY[clampi(node.tier, 0, STAGE_BADGES_COZY.size() - 1)]
 	var tier_pill := PanelContainer.new()
 	tier_pill.add_theme_stylebox_override("panel", _make_style(border.darkened(0.75), border, 5, 1, 3))
 	hdr.add_child(tier_pill)
 
 	var tier_lbl := Label.new()
-	tier_lbl.text = roman
+	tier_lbl.text = badge_str
 	tier_lbl.add_theme_font_size_override("font_size", 10)
 	tier_lbl.add_theme_color_override("font_color", border)
 	tier_pill.add_child(tier_lbl)
@@ -405,7 +439,7 @@ func _create_tech_card(node: TechNode) -> PanelContainer:
 	hdr.add_child(title)
 
 	# Unlocks summary
-	var unlocks_txt := _summarize_unlocks(node)
+	var unlocks_txt := _summarize_unlocks(node, nerdy)
 	var u_lbl := Label.new()
 	u_lbl.text = unlocks_txt
 	u_lbl.add_theme_font_size_override("font_size", 10)
@@ -455,9 +489,11 @@ func _create_tech_card(node: TechNode) -> PanelContainer:
 	act_row.add_theme_constant_override("separation", 6)
 	vbox.add_child(act_row)
 
+	var coin_sym := "◈" if nerdy else "◉"
+
 	if unlocked:
 		var done_lbl := Label.new()
-		done_lbl.text = "✓ PROVED"
+		done_lbl.text = "✓ PROVED" if nerdy else "✓ UNLOCKED"
 		done_lbl.add_theme_font_size_override("font_size", 11)
 		done_lbl.add_theme_color_override("font_color", COLOR_EMERALD)
 		done_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
@@ -467,7 +503,10 @@ func _create_tech_card(node: TechNode) -> PanelContainer:
 		var reqs_met := research_manager.are_number_requirements_met(node.id)
 		if not reqs_met:
 			var track_btn := Button.new()
-			track_btn.text = "★ Studying" if is_active else "Study Theorem"
+			if nerdy:
+				track_btn.text = "★ Studying" if is_active else "Study Theorem"
+			else:
+				track_btn.text = "★ Tracking" if is_active else "Track Goal"
 			track_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 			track_btn.add_theme_font_size_override("font_size", 11)
 			track_btn.focus_mode = Control.FOCUS_NONE
@@ -479,13 +518,14 @@ func _create_tech_card(node: TechNode) -> PanelContainer:
 			act_row.add_child(track_btn)
 
 			var cost_tag := Label.new()
-			cost_tag.text = "◈ %.0f" % node.credit_cost
+			cost_tag.text = "%s %.0f" % [coin_sym, node.credit_cost]
 			cost_tag.add_theme_font_size_override("font_size", 11)
 			cost_tag.add_theme_color_override("font_color", COLOR_GOLD)
 			act_row.add_child(cost_tag)
 		else:
 			var unlock_btn := Button.new()
-			unlock_btn.text = "Prove (◈ %.0f)" % node.credit_cost if node.credit_cost > 0.0 else "Prove (Free)"
+			var verb := "Prove" if nerdy else "Unlock"
+			unlock_btn.text = "%s (%s %.0f)" % [verb, coin_sym, node.credit_cost] if node.credit_cost > 0.0 else ("%s (Free)" % verb)
 			unlock_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 			unlock_btn.disabled = not can_complete
 			unlock_btn.add_theme_font_size_override("font_size", 11)
@@ -498,7 +538,7 @@ func _create_tech_card(node: TechNode) -> PanelContainer:
 			act_row.add_child(unlock_btn)
 	else:
 		var lock_lbl := Label.new()
-		lock_lbl.text = "Locked  ·  ◈ %.0f" % node.credit_cost
+		lock_lbl.text = "Locked  ·  %s %.0f" % [coin_sym, node.credit_cost]
 		lock_lbl.add_theme_font_size_override("font_size", 11)
 		lock_lbl.add_theme_color_override("font_color", COLOR_MUTED)
 		lock_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
@@ -508,14 +548,14 @@ func _create_tech_card(node: TechNode) -> PanelContainer:
 	return card
 
 
-func _summarize_unlocks(node: TechNode) -> String:
+func _summarize_unlocks(node: TechNode, nerdy: bool = false) -> String:
 	var parts: Array[String] = []
 	var reg: Node = get_tree().root.get_node_or_null("GameRegistry") if is_inside_tree() and get_tree() != null else null
 	var wire_names := {
-		"wire_mk1": "Conduit Mk I",
-		"wire_mk2": "Gilded Conduit Mk II",
-		"wire_mk3": "Prismatic Bus Mk III",
-		"crossing": "Orthogonal Bridge",
+		"wire_mk1": "Conduit Mk I" if nerdy else "Basic Belt",
+		"wire_mk2": "Gilded Conduit Mk II" if nerdy else "Fast Belt",
+		"wire_mk3": "Prismatic Bus Mk III" if nerdy else "Turbo Belt",
+		"crossing": "Orthogonal Bridge" if nerdy else "Belt Overpass",
 	}
 	for b in node.unlocks_buildings:
 		var b_str := String(b)
@@ -523,45 +563,82 @@ func _summarize_unlocks(node: TechNode) -> String:
 			parts.append(wire_names[b_str])
 		elif reg != null and reg.has_method("get_building"):
 			var bdef = reg.get_building(b)
-			parts.append(bdef.display_name if bdef != null else b_str.replace("_", " ").capitalize())
+			if bdef != null:
+				var nn: Variant = bdef.get("nerdy_name")
+				var label_name: String = str(nn) if (nerdy and nn != null and not str(nn).is_empty()) else str(bdef.display_name)
+				parts.append(label_name)
+			else:
+				parts.append(b_str.replace("_", " ").capitalize())
 		else:
 			parts.append(b_str.replace("_", " ").capitalize())
 	if not node.unlocks_digits.is_empty():
 		var ds: Array[String] = []
 		for d in node.unlocks_digits:
 			ds.append("−1" if int(d) == -1 else str(d))
-		parts.append("Axioms: " + ",".join(ds))
+		parts.append(("Axioms: " if nerdy else "Numbers: ") + ",".join(ds))
 	if not node.unlocks_formula_ops.is_empty():
-		var ops: Array[String] = []
-		for i in range(mini(node.unlocks_formula_ops.size(), 4)):
-			ops.append(String(node.unlocks_formula_ops[i]))
-		var tail := "…" if node.unlocks_formula_ops.size() > 4 else ""
-		parts.append("Ops: " + " ".join(ops) + tail)
+		if nerdy:
+			var ops: Array[String] = []
+			for i in range(mini(node.unlocks_formula_ops.size(), 4)):
+				ops.append(String(node.unlocks_formula_ops[i]))
+			var tail := "…" if node.unlocks_formula_ops.size() > 4 else ""
+			parts.append("Ops: " + " ".join(ops) + tail)
+		else:
+			var first_op := String(node.unlocks_formula_ops[0])
+			if first_op in ["==", "!=", "<", "<=", ">", ">="]:
+				parts.append("+ Compare Blocks")
+			elif first_op in ["/", "%"]:
+				parts.append("+ Slice & Leftover Blocks")
+			elif first_op in ["^", "sqrt", "abs", "gcd"]:
+				parts.append("+ Boost & Un-Square Blocks")
+			elif first_op in ["log", "ln", "exp", "sin", "cos", "if"]:
+				parts.append("+ Wave, Shrink & Smart Blocks")
+			else:
+				parts.append("+%d Recipe Blocks" % node.unlocks_formula_ops.size())
 	for k in node.global_modifiers.keys():
 		match str(k):
 			"wire_speed_mult":
-				parts.append("Conduit ×%.2f" % float(node.global_modifiers[k]))
+				parts.append(("Conduit ×%.2f" if nerdy else "Belts ×%.2f") % float(node.global_modifiers[k]))
 			"compute_bonus":
-				parts.append("+%.0f Φ" % float(node.global_modifiers[k]))
+				parts.append(("+%.0f Φ" if nerdy else "+%.0f ⚡ Power") % float(node.global_modifiers[k]))
 			"market_price_mult":
-				parts.append("Proofs ×%.2f" % float(node.global_modifiers[k]))
+				parts.append(("Proofs ×%.2f" if nerdy else "Coins ×%.2f") % float(node.global_modifiers[k]))
 			"standing_orders":
 				if bool(node.global_modifiers[k]):
-					parts.append("Standing Proofs")
+					parts.append("Standing Proofs" if nerdy else "Auto-Sell Orders")
 			"contract_slots":
-				parts.append("+%d Commission" % int(node.global_modifiers[k]))
+				parts.append(("+%d Commission" if nerdy else "+%d Order Slot") % int(node.global_modifiers[k]))
 			"formula_complexity_cap":
-				parts.append("Cap %d" % int(node.global_modifiers[k]))
+				parts.append(("Cap %d" if nerdy else "Recipe Size %d") % int(node.global_modifiers[k]))
 	return " · ".join(parts) if not parts.is_empty() else node.description
+
+
+func _update_header_copy(nerdy: bool) -> void:
+	if is_instance_valid(_title_label):
+		_title_label.text = "THE CODEX OF THEOREMS" if nerdy else "★ WORKSHOP UPGRADES"
+	if is_instance_valid(_subtitle_label):
+		_subtitle_label.text = "Study theorems, deliver required proofs to the Origin Nexus, and advance your Analytical Factory." if nerdy else "Track goals, ship requested numbers to your Delivery Hub, and unlock new workshop gizmos."
+	if is_instance_valid(_legend_done_label):
+		_legend_done_label.text = "● Proved" if nerdy else "● Unlocked"
+	if is_instance_valid(_legend_active_label):
+		_legend_active_label.text = "● Studying" if nerdy else "● Tracking"
 
 
 func _update_header_credits() -> void:
 	if economy_manager == null or not is_instance_valid(_credits_label):
 		return
+	var nerdy := _is_nerdy_mode()
+	var sym := "◈" if nerdy else "◉"
+	var unit := "Proofs" if nerdy else "Coins"
 	if economy_manager.sandbox_free_mode:
-		_credits_label.text = "◈ ∞ Proofs"
+		_credits_label.text = "%s ∞ %s" % [sym, unit]
 	else:
-		_credits_label.text = "◈ %.1f Proofs" % economy_manager.credits
+		_credits_label.text = "%s %.1f %s" % [sym, economy_manager.credits, unit]
+
+
+func _on_nerdy_mode_changed(_enabled: bool) -> void:
+	if visible:
+		rebuild()
 
 
 func _on_active_changed(_tech_id: StringName) -> void:
@@ -613,3 +690,14 @@ func _get_events() -> Node:
 	if tree != null and tree.root != null:
 		return tree.root.get_node_or_null("GameEvents")
 	return null
+
+
+func _is_nerdy_mode() -> bool:
+	if not is_inside_tree():
+		return false
+	var tree := get_tree()
+	if tree != null and tree.root != null:
+		var sm := tree.root.get_node_or_null("SaveManager")
+		if sm != null and sm.get("nerdy_mode") != null:
+			return bool(sm.get("nerdy_mode"))
+	return false
