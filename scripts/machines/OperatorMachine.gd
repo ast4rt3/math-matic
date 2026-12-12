@@ -128,19 +128,68 @@ func _eval_binary(a: MathValue, b: MathValue) -> MathValue:
 func _get_display_symbol() -> String:
 	match op:
 		"ADD": return "+"
-		"SUB": return "-"
-		"NEG": return "-x"
+		"SUB": return "−"
+		"NEG": return "−x"
 		"MUL": return "×"
 		"DIV": return "÷" if div_mode == "rational" else "Q/R"
 		"MOD": return "%"
-		"POW": return "a^b"
-		"SQRT": return "√x"
-		"GCD": return "GCD"
+		"POW": return "aᵇ"
+		"SQRT": return "√"
+		"GCD": return "gcd"
 		_: return op
 
 
 func _get_display_subtitle() -> String:
 	return last_result_str
+
+
+func _draw_machine_interior(well_rect: Rect2, accent: Color, font: Font) -> void:
+	var c := well_rect.get_center()
+	var dial_r := minf(well_rect.size.x, well_rect.size.y) * 0.34
+	var flash := clampf(_emit_flash, 0.0, 1.0)
+	var is_err := (status == Status.ERROR)
+	var ring_tint := ThemePal.STATUS_ERROR if is_err else accent
+
+	# Subtle radial algebraic dial plate
+	draw_circle(c, dial_r, Color(0.035, 0.065, 0.125, 0.96))
+	if flash > 0.01:
+		draw_circle(c, dial_r, Color(ring_tint.r, ring_tint.g, ring_tint.b, 0.28 * flash))
+	draw_arc(c, dial_r, 0.0, TAU, 32, Color(ring_tint.r, ring_tint.g, ring_tint.b, 0.35 + 0.35 * flash), 0.9, true)
+
+	# 4 delicate cardinal dial ticks
+	for k in range(4):
+		var a := float(k) * (PI * 0.5)
+		var dir := Vector2(cos(a), sin(a))
+		draw_line(c + dir * (dial_r - 1.5), c + dir * dial_r, Color(ring_tint.r, ring_tint.g, ring_tint.b, 0.55), 0.85)
+
+	# Sweeping radial cycle_progress arc around the dial
+	var prog_r := dial_r + 1.35
+	draw_arc(c, prog_r, 0.0, TAU, 32, Color(ring_tint.r, ring_tint.g, ring_tint.b, 0.14), 1.3, true)
+	if _visual_progress > 0.01:
+		var a0 := -PI * 0.5
+		var a1 := a0 + TAU * clampf(_visual_progress, 0.0, 1.0)
+		var arc_col := ring_tint.lightened(0.22 * flash)
+		draw_arc(c, prog_r, a0, a1, maxi(8, int(_visual_progress * 32.0)), arc_col, 1.55, true)
+		var tip := c + Vector2(cos(a1), sin(a1)) * prog_r
+		draw_circle(tip, 1.25, ThemePal.TEXT_PRIMARY)
+
+	# Crisp Unicode math operator glyph
+	if font != null:
+		var sym := _get_display_symbol()
+		var fsize := 12
+		if sym.length() >= 3:
+			fsize = 8
+		elif sym.length() == 2:
+			fsize = 10
+		var y_off := -1.2 if op == "DIV" else 0.0
+		var sym_col := ThemePal.TEXT_PRIMARY.lerp(ring_tint.lightened(0.45), flash * 0.45)
+		_draw_centered_text(font, c + Vector2(0.0, y_off), sym, fsize, sym_col, true)
+
+		# Dual Q/R mode indicator badge on Quotient Press (Divider)
+		if op == "DIV":
+			var badge_txt := "Q·R" if div_mode == "divmod" else "a/b"
+			var badge_col := ThemePal.PORT_OUTPUT if div_mode == "divmod" else accent.lightened(0.28)
+			_draw_centered_text(font, Vector2(c.x, well_rect.end.y - 2.6), badge_txt, 6, badge_col, true)
 
 
 func serialize_state() -> Dictionary:

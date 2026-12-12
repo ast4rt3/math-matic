@@ -279,6 +279,139 @@ func _get_display_subtitle() -> String:
 			return ""
 
 
+func _rot_pt(c: Vector2, local_v: Vector2) -> Vector2:
+	var ang := float(posmod(rotation_steps, 4)) * (PI * 0.5)
+	return c + local_v.rotated(ang)
+
+
+func _draw_machine_interior(well_rect: Rect2, accent: Color, font: Font) -> void:
+	var c := well_rect.get_center()
+	var flash := clampf(_emit_flash, 0.0, 1.0)
+	var glow_col := Color(accent.r, accent.g, accent.b, 0.25 + 0.30 * flash)
+	var line_col := accent.lightened(0.15 + 0.25 * flash)
+
+	match route_mode:
+		"SPLITTER":
+			# Bifurcator Y-fork aligned with machine rotation
+			var p_in := _rot_pt(c, Vector2(-9.5, -4.5))
+			var p_mid := _rot_pt(c, Vector2(-1.5, -1.0))
+			var p_o1 := _rot_pt(c, Vector2(9.5, -4.5))
+			var p_o2 := _rot_pt(c, Vector2(9.5, 5.0))
+			draw_line(p_in, p_mid, glow_col, 3.2)
+			draw_line(p_mid, p_o1, glow_col, 3.0)
+			draw_line(p_mid, p_o2, glow_col, 3.0)
+			draw_line(p_in, p_mid, line_col, 1.4)
+			draw_line(p_mid, p_o1, line_col, 1.35)
+			draw_line(p_mid, p_o2, line_col, 1.35)
+			draw_circle(p_mid, 2.4, ThemePal.SOCKET_WELL)
+			draw_circle(p_mid, 1.5, line_col)
+			if status == Status.RUNNING or flash > 0.05:
+				var t := fmod(_anim_phase * 1.4, 1.0)
+				var branch_end := p_o1 if (_rr_counter % 2 == 0) else p_o2
+				var pip := p_in.lerp(p_mid, t * 2.0) if t < 0.5 else p_mid.lerp(branch_end, (t - 0.5) * 2.0)
+				draw_circle(pip, 1.6, ThemePal.TEXT_PRIMARY)
+			if font != null and (ratio_a != 1 or ratio_b != 1):
+				_draw_centered_text(font, Vector2(c.x, well_rect.end.y - 3.2), "%d:%d" % [ratio_a, ratio_b], 6, ThemePal.TEXT_PRIMARY, true)
+
+		"MERGER":
+			# Confluence reverse-Y aligned with machine rotation
+			var p_i1 := _rot_pt(c, Vector2(-9.5, -4.5))
+			var p_i2 := _rot_pt(c, Vector2(-9.5, 5.0))
+			var p_mid := _rot_pt(c, Vector2(1.5, -1.0))
+			var p_out := _rot_pt(c, Vector2(9.5, -4.5))
+			draw_line(p_i1, p_mid, glow_col, 3.0)
+			draw_line(p_i2, p_mid, glow_col, 3.0)
+			draw_line(p_mid, p_out, glow_col, 3.2)
+			draw_line(p_i1, p_mid, line_col, 1.35)
+			draw_line(p_i2, p_mid, line_col, 1.35)
+			draw_line(p_mid, p_out, line_col, 1.4)
+			draw_circle(p_mid, 2.4, ThemePal.SOCKET_WELL)
+			draw_circle(p_mid, 1.5, line_col)
+			if status == Status.RUNNING or flash > 0.05:
+				var t := fmod(_anim_phase * 1.4, 1.0)
+				var start_pt := p_i1 if (_rr_counter % 2 == 0) else p_i2
+				var pip := start_pt.lerp(p_mid, t * 2.0) if t < 0.5 else p_mid.lerp(p_out, (t - 0.5) * 2.0)
+				draw_circle(pip, 1.6, ThemePal.TEXT_PRIMARY)
+
+		"FILTER":
+			# Predicate Sieve diamond lens + ⊤ / ⊥ indicators
+			var r := 7.0
+			var diamond := PackedVector2Array([
+				c + Vector2(0.0, -r),
+				c + Vector2(r, 0.0),
+				c + Vector2(0.0, r),
+				c + Vector2(-r, 0.0),
+			])
+			draw_colored_polygon(diamond, Color(0.04, 0.12, 0.14, 0.95).lerp(accent, 0.16 * flash))
+			var d_closed := PackedVector2Array(diamond)
+			d_closed.append(diamond[0])
+			draw_polyline(d_closed, line_col, 1.25, true)
+			# True (⊤ emerald) and False (⊥ coral) branch indicator dots
+			var p_true := _rot_pt(c, Vector2(7.5, -5.5))
+			var p_false := _rot_pt(c, Vector2(7.5, 5.5))
+			draw_circle(p_true, 1.7, ThemePal.STATUS_RUNNING)
+			draw_circle(p_false, 1.7, ThemePal.STATUS_ERROR)
+			if font != null:
+				var p_txt := ""
+				match predicate:
+					"is_prime": p_txt = "ℙ?"
+					"is_even": p_txt = "2n"
+					"is_int": p_txt = "ℤ?"
+					"is_error": p_txt = "∅?"
+					_: p_txt = (predicate + compare_value_str).left(4)
+				_draw_centered_text(font, c, p_txt, 6, ThemePal.TEXT_PRIMARY, true)
+
+		"BUFFER":
+			# Accumulator Vault with live vertical fill bar meter (0..32)
+			var total := 0
+			for b in input_buffers:
+				total += b.size()
+			for b in output_buffers:
+				total += b.size()
+			var ratio := clampf(float(total) / 32.0, 0.0, 1.0)
+			var vault := Rect2(c.x - 5.5, c.y - 8.5, 11.0, 17.0)
+			_draw_rounded_rect(vault, 1.5, ThemePal.SOCKET_WELL, Color(accent.r, accent.g, accent.b, 0.55), 1.0)
+			if ratio > 0.005:
+				var inner_h := (vault.size.y - 2.0) * ratio
+				var fill_rect := Rect2(vault.position.x + 1.0, vault.end.y - 1.0 - inner_h, vault.size.x - 2.0, inner_h)
+				var fill_col := accent.lerp(ThemePal.ACCENT_SOURCES, clampf((ratio - 0.65) / 0.35, 0.0, 1.0))
+				draw_rect(fill_rect, Color(fill_col.r, fill_col.g, fill_col.b, 0.78), true)
+				draw_line(
+					Vector2(fill_rect.position.x, fill_rect.position.y),
+					Vector2(fill_rect.end.x, fill_rect.position.y),
+					ThemePal.TEXT_PRIMARY,
+					1.0
+				)
+			# Brass graduation ticks at 25%, 50%, 75%
+			for frac: float in [0.25, 0.5, 0.75]:
+				var ty: float = vault.end.y - vault.size.y * frac
+				draw_line(Vector2(vault.position.x - 2.0, ty), Vector2(vault.position.x, ty), ThemePal.BRASS_TICK, 0.8)
+				draw_line(Vector2(vault.end.x, ty), Vector2(vault.end.x + 2.0, ty), ThemePal.BRASS_TICK, 0.8)
+			if font != null:
+				_draw_centered_text(font, c, str(total), 7, ThemePal.TEXT_PRIMARY, true)
+
+		"DUPLICATOR":
+			# Identity Mirror: crystalline twin-prism reflection
+			var p_in := _rot_pt(c, Vector2(-9.5, -4.0))
+			var p_mid := _rot_pt(c, Vector2(-0.5, -0.5))
+			var p_o1 := _rot_pt(c, Vector2(9.5, -4.5))
+			var p_o2 := _rot_pt(c, Vector2(9.5, 5.0))
+			var prism_col := ThemePal.ACCENT_FORMULAS.lerp(accent, 0.5 + 0.35 * sin(_anim_phase * 2.4))
+			draw_line(p_in, p_mid, Color(accent.r, accent.g, accent.b, 0.85), 1.35)
+			draw_line(p_mid, p_o1, line_col, 1.35)
+			draw_line(p_mid, p_o2, prism_col.lightened(0.20), 1.35)
+			# Angled mirror prism bar
+			var m_a := _rot_pt(c, Vector2(-2.2, -6.5))
+			var m_b := _rot_pt(c, Vector2(2.2, 6.5))
+			draw_line(m_a, m_b, Color(prism_col.r, prism_col.g, prism_col.b, 0.35 + 0.35 * flash), 4.0)
+			draw_line(m_a, m_b, ThemePal.TEXT_PRIMARY.lerp(prism_col, 0.35), 1.5)
+			if font != null:
+				_draw_centered_text(font, Vector2(c.x, well_rect.end.y - 3.2), "2×", 6, prism_col.lightened(0.35), true)
+
+		_:
+			super._draw_machine_interior(well_rect, accent, font)
+
+
 func serialize_state() -> Dictionary:
 	var d := super.serialize_state()
 	d["route_mode"] = route_mode

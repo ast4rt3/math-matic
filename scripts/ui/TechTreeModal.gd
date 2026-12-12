@@ -3,20 +3,40 @@ extends Control
 
 signal closed()
 
-const COLOR_OVERLAY := Color(0.02, 0.03, 0.05, 0.82)
-const COLOR_BG := Color(0.08, 0.10, 0.14, 0.98)
-const COLOR_EMERALD := Color(0.22, 0.86, 0.56, 1.0)
-const COLOR_CYAN := Color(0.22, 0.86, 0.98, 1.0)
-const COLOR_SLATE := Color(0.45, 0.56, 0.72, 1.0)
-const COLOR_DIM := Color(0.22, 0.25, 0.32, 0.85)
-const COLOR_AMBER := Color(0.96, 0.72, 0.24, 1.0)
-const COLOR_TEXT := Color(0.92, 0.95, 0.99, 1.0)
-const COLOR_MUTED := Color(0.60, 0.67, 0.78, 1.0)
+# Canonical Mathematical Atelier Palette
+const COLOR_OVERLAY := Color(0.020, 0.032, 0.060, 0.84)
+const COLOR_FLOOR := Color(0.043, 0.067, 0.118, 1.0) # #0B111E
+const COLOR_BG := Color(0.055, 0.086, 0.149, 0.97) # #0E1626
+const COLOR_CARD := Color(0.078, 0.122, 0.200, 0.96) # #141F33
+const COLOR_CARD_LOCKED := Color(0.047, 0.071, 0.118, 0.82) # #0C121E
+const COLOR_BORDER := Color(0.165, 0.231, 0.345, 0.92) # #2A3B58
+const COLOR_HIGHLIGHT := Color(0.243, 0.337, 0.494, 0.92) # #3E567E
 
-const CARD_SIZE := Vector2(228.0, 162.0)
-const COL_SPACING := 272.0
-const ROW_SPACING := 188.0
-const CANVAS_PAD := Vector2(28.0, 24.0)
+const COLOR_GOLD := Color(0.957, 0.725, 0.259, 1.0) # #F4B942
+const COLOR_CYAN := Color(0.298, 0.788, 0.941, 1.0) # #4CC9F0
+const COLOR_MINT := Color(0.180, 0.769, 0.714, 1.0) # #2EC4B6
+const COLOR_AMETHYST := Color(0.702, 0.533, 1.000, 1.0) # #B388FF
+const COLOR_IVORY := Color(0.914, 0.847, 0.651, 1.0) # #E9D8A6
+const COLOR_EMERALD := Color(0.204, 0.827, 0.600, 1.0) # #34D399
+const COLOR_SLATE := Color(0.32, 0.44, 0.62, 1.0)
+const COLOR_DIM := Color(0.18, 0.24, 0.34, 0.85)
+const COLOR_TEXT := Color(0.929, 0.949, 0.980, 1.0) # #EDF2FA
+const COLOR_MUTED := Color(0.545, 0.608, 0.706, 1.0) # #8B9BB4
+
+const CARD_SIZE := Vector2(236.0, 168.0)
+const COL_SPACING := 284.0
+const ROW_SPACING := 194.0
+const CANVAS_PAD := Vector2(30.0, 58.0)
+
+const TIER_HEADERS: Array[Dictionary] = [
+	{"col": 0, "title": "TIER 0 · AXIOMS", "color": COLOR_GOLD},
+	{"col": 1, "title": "TIER I · ARITHMETIC", "color": COLOR_CYAN},
+	{"col": 2, "title": "TIER II · SYNTHESIS", "color": COLOR_MINT},
+	{"col": 3, "title": "TIER III · ANALYSIS", "color": COLOR_AMETHYST},
+	{"col": 4, "title": "TIER IV · MASTERY", "color": COLOR_IVORY},
+]
+
+const ROMAN_TIERS: Array[String] = ["0", "I", "II", "III", "IV"]
 
 var economy_manager: EconomyManager = null
 var research_manager: ResearchManager = null
@@ -32,23 +52,73 @@ class _DagCanvas extends Control:
 	var edges: Array[Dictionary] = []
 
 	func _draw() -> void:
+		var sz := size
+		if sz.x <= 1.0 or sz.y <= 1.0:
+			return
+
+		# Deep blueprint backing plate
+		draw_rect(Rect2(Vector2.ZERO, sz), COLOR_FLOOR, true)
+
+		# Faint blueprint drafting grid (32px minor, 128px major)
+		var minor_col := Color(0.11, 0.17, 0.27, 0.34)
+		var major_col := Color(0.16, 0.25, 0.39, 0.50)
+		var x := 0.0
+		while x <= sz.x:
+			var is_maj := int(round(x)) % 128 == 0
+			draw_line(Vector2(x, 0.0), Vector2(x, sz.y), major_col if is_maj else minor_col, 1.0)
+			x += 32.0
+		var y := 0.0
+		while y <= sz.y:
+			var is_maj := int(round(y)) % 128 == 0
+			draw_line(Vector2(0.0, y), Vector2(sz.x, y), major_col if is_maj else minor_col, 1.0)
+			y += 32.0
+
+		# Tier Roman Numeral Column Headers + subtle vertical separators
+		var font := ThemeDB.fallback_font
+		for th in TIER_HEADERS:
+			var col_i: int = int(th["col"])
+			var cx: float = CANVAS_PAD.x + float(col_i) * COL_SPACING
+			var h_col: Color = th["color"]
+			var h_rect := Rect2(Vector2(cx, 12.0), Vector2(CARD_SIZE.x, 30.0))
+			draw_rect(h_rect, Color(0.055, 0.086, 0.149, 0.88), true)
+			draw_rect(h_rect, Color(h_col.r, h_col.g, h_col.b, 0.55), false, 1.0)
+			draw_line(Vector2(cx, 12.0), Vector2(cx + CARD_SIZE.x, 12.0), h_col, 2.2)
+			if font != null:
+				draw_string(font, Vector2(cx + 10.0, 31.0), str(th["title"]), HORIZONTAL_ALIGNMENT_LEFT, CARD_SIZE.x - 16.0, 11, h_col)
+			if col_i > 0:
+				var sep_x := cx - (COL_SPACING - CARD_SIZE.x) * 0.5
+				draw_line(Vector2(sep_x, 10.0), Vector2(sep_x, sz.y - 12.0), Color(0.24, 0.34, 0.50, 0.22), 1.0)
+
+		# Glowing orthogonal connection lines with directional nodes
 		for e in edges:
 			var from_pt: Vector2 = e["from"]
 			var to_pt: Vector2 = e["to"]
 			var col: Color = e["color"]
-			var w: float = float(e.get("width", 2.0))
+			var w: float = float(e.get("width", 2.2))
+			var glow: bool = bool(e.get("glow", false))
 			var mid_x: float = (from_pt.x + to_pt.x) * 0.5
 			var p1 := Vector2(mid_x, from_pt.y)
 			var p2 := Vector2(mid_x, to_pt.y)
-			draw_line(from_pt, p1, col, w, true)
-			draw_line(p1, p2, col, w, true)
-			draw_line(p2, to_pt, col, w, true)
-			# Small arrowhead pointing right into target card
+			var pts := PackedVector2Array([from_pt, p1, p2, to_pt])
+
+			if glow:
+				var glow_col := Color(col.r, col.g, col.b, 0.22)
+				draw_polyline(pts, glow_col, w + 4.5, true)
+
+			draw_polyline(pts, col, w, true)
+
+			# Source & bend directional nodes
+			draw_circle(from_pt, 3.6, col)
+			draw_circle(p1, 2.4, col)
+			draw_circle(p2, 2.4, col)
+
+			# Crisp arrowhead pointing right into target theorem card
 			var tip := to_pt
 			var ah := PackedVector2Array([
 				tip,
-				tip + Vector2(-8.0, -4.5),
-				tip + Vector2(-8.0, 4.5),
+				tip + Vector2(-9.0, -5.0),
+				tip + Vector2(-6.5, 0.0),
+				tip + Vector2(-9.0, 5.0),
 			])
 			draw_colored_polygon(ah, col)
 
@@ -97,25 +167,30 @@ func _build_shell() -> void:
 	_ui_built = true
 
 	name = "TechTreeModal"
-	set_anchors_preset(Control.PRESET_FULL_RECT)
+	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	mouse_filter = Control.MOUSE_FILTER_STOP
 
 	var dim := ColorRect.new()
-	dim.set_anchors_preset(Control.PRESET_FULL_RECT)
+	dim.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	dim.color = COLOR_OVERLAY
 	dim.mouse_filter = Control.MOUSE_FILTER_STOP
 	add_child(dim)
 
 	var margin := MarginContainer.new()
-	margin.set_anchors_preset(Control.PRESET_FULL_RECT)
-	margin.add_theme_constant_override("margin_left", 28)
-	margin.add_theme_constant_override("margin_right", 28)
-	margin.add_theme_constant_override("margin_top", 24)
-	margin.add_theme_constant_override("margin_bottom", 24)
+	margin.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	margin.add_theme_constant_override("margin_left", 26)
+	margin.add_theme_constant_override("margin_right", 26)
+	margin.add_theme_constant_override("margin_top", 22)
+	margin.add_theme_constant_override("margin_bottom", 22)
 	add_child(margin)
 
 	var frame := PanelContainer.new()
-	frame.add_theme_stylebox_override("panel", _make_style(COLOR_BG, COLOR_CYAN, 10, 2, 14))
+	var frame_sb := _make_style(COLOR_BG, COLOR_BORDER, 12, 1, 16)
+	frame_sb.border_width_top = 3
+	frame_sb.border_color = COLOR_GOLD
+	frame_sb.shadow_color = Color(0.0, 0.0, 0.0, 0.52)
+	frame_sb.shadow_size = 24
+	frame.add_theme_stylebox_override("panel", frame_sb)
 	margin.add_child(frame)
 
 	var vbox := VBoxContainer.new()
@@ -124,31 +199,47 @@ func _build_shell() -> void:
 
 	# Header
 	var hdr := HBoxContainer.new()
-	hdr.add_theme_constant_override("separation", 12)
+	hdr.add_theme_constant_override("separation", 14)
 	vbox.add_child(hdr)
 
-	var title := Label.new()
-	title.text = "RESEARCH TECH TREE"
-	title.add_theme_font_size_override("font_size", 22)
-	title.add_theme_color_override("font_color", COLOR_CYAN)
-	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	hdr.add_child(title)
+	var title_box := VBoxContainer.new()
+	title_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	title_box.add_theme_constant_override("separation", 1)
+	hdr.add_child(title_box)
 
-	var legend := Label.new()
-	legend.text = "■ Unlocked   ■ Active   ■ Available   ■ Locked"
-	legend.add_theme_font_size_override("font_size", 12)
-	legend.add_theme_color_override("font_color", COLOR_MUTED)
-	hdr.add_child(legend)
+	var title := Label.new()
+	title.text = "THE CODEX OF THEOREMS"
+	title.add_theme_font_size_override("font_size", 22)
+	title.add_theme_color_override("font_color", COLOR_GOLD)
+	title_box.add_child(title)
+
+	var subtitle := Label.new()
+	subtitle.text = "Study theorems, deliver required proofs to the Origin Nexus, and advance your Analytical Factory."
+	subtitle.add_theme_font_size_override("font_size", 11)
+	subtitle.add_theme_color_override("font_color", COLOR_MUTED)
+	title_box.add_child(subtitle)
+
+	var legend_row := HBoxContainer.new()
+	legend_row.add_theme_constant_override("separation", 10)
+	hdr.add_child(legend_row)
+	_add_legend_chip(legend_row, "● Proved", COLOR_EMERALD)
+	_add_legend_chip(legend_row, "● Studying", COLOR_CYAN)
+	_add_legend_chip(legend_row, "● Available", COLOR_HIGHLIGHT)
+	_add_legend_chip(legend_row, "● Locked", COLOR_MUTED)
+
+	var proof_pill := PanelContainer.new()
+	proof_pill.add_theme_stylebox_override("panel", _make_style(COLOR_FLOOR, Color(0.957, 0.725, 0.259, 0.55), 8, 1, 7))
+	hdr.add_child(proof_pill)
 
 	_credits_label = Label.new()
-	_credits_label.text = "$100.0"
+	_credits_label.text = "◈ 100.0"
 	_credits_label.add_theme_font_size_override("font_size", 16)
-	_credits_label.add_theme_color_override("font_color", COLOR_EMERALD)
-	hdr.add_child(_credits_label)
+	_credits_label.add_theme_color_override("font_color", COLOR_GOLD)
+	proof_pill.add_child(_credits_label)
 
 	var close_btn := Button.new()
 	close_btn.text = "Close [Esc]"
-	close_btn.custom_minimum_size = Vector2(104, 34)
+	close_btn.custom_minimum_size = Vector2(106, 36)
 	close_btn.focus_mode = Control.FOCUS_NONE
 	_style_btn(close_btn, false, COLOR_CYAN)
 	close_btn.pressed.connect(close_modal)
@@ -166,19 +257,27 @@ func _build_shell() -> void:
 	graph_root.name = "GraphRoot"
 	graph_root.custom_minimum_size = Vector2(
 		CANVAS_PAD.x * 2.0 + COL_SPACING * 4.0 + CARD_SIZE.x,
-		CANVAS_PAD.y * 2.0 + ROW_SPACING * 3.0 + CARD_SIZE.y
+		CANVAS_PAD.y + 32.0 + ROW_SPACING * 3.0 + CARD_SIZE.y
 	)
 	scroll.add_child(graph_root)
 
 	_dag_canvas = _DagCanvas.new()
-	_dag_canvas.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_dag_canvas.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_dag_canvas.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	graph_root.add_child(_dag_canvas)
 
 	_cards_layer = Control.new()
-	_cards_layer.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_cards_layer.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_cards_layer.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	graph_root.add_child(_cards_layer)
+
+
+func _add_legend_chip(parent: HBoxContainer, label_text: String, col: Color) -> void:
+	var lbl := Label.new()
+	lbl.text = label_text
+	lbl.add_theme_font_size_override("font_size", 11)
+	lbl.add_theme_color_override("font_color", col)
+	parent.add_child(lbl)
 
 
 func rebuild() -> void:
@@ -223,20 +322,24 @@ func rebuild() -> void:
 
 			var col := COLOR_DIM
 			var width := 2.0
+			var glow := false
 			if dst_unlocked and src_unlocked:
 				col = COLOR_EMERALD
 				width = 2.8
+				glow = true
 			elif dst_active and src_unlocked:
 				col = COLOR_CYAN
 				width = 2.8
+				glow = true
 			elif src_unlocked:
-				col = COLOR_SLATE
+				col = COLOR_HIGHLIGHT
 				width = 2.2
 			edges.append({
 				"from": src_pt,
 				"to": dst_pt,
 				"color": col,
 				"width": width,
+				"glow": glow,
 			})
 
 	_dag_canvas.edges = edges
@@ -250,36 +353,48 @@ func _create_tech_card(node: TechNode) -> PanelContainer:
 	var can_complete := research_manager.can_complete_tech(node.id, economy_manager)
 
 	var border := COLOR_DIM
-	var bg := Color(0.09, 0.10, 0.13, 0.90)
+	var bg := COLOR_CARD_LOCKED
+	var top_w := 1
 	if unlocked:
 		border = COLOR_EMERALD
-		bg = Color(0.08, 0.18, 0.14, 0.96)
+		bg = Color(0.065, 0.165, 0.145, 0.96)
+		top_w = 3
 	elif is_active:
 		border = COLOR_CYAN
-		bg = Color(0.08, 0.16, 0.22, 0.98)
+		bg = Color(0.065, 0.145, 0.220, 0.98)
+		top_w = 3
 	elif available:
-		border = COLOR_SLATE
-		bg = Color(0.12, 0.15, 0.21, 0.96)
+		border = COLOR_HIGHLIGHT
+		bg = COLOR_CARD
+		top_w = 2
 
 	var card := PanelContainer.new()
 	card.custom_minimum_size = CARD_SIZE
 	card.mouse_filter = Control.MOUSE_FILTER_STOP
-	card.add_theme_stylebox_override("panel", _make_style(bg, border, 8, 2 if (unlocked or is_active) else 1, 8))
+	var card_sb := _make_style(bg, border, 10, 2 if (unlocked or is_active) else 1, 9)
+	card_sb.border_width_top = top_w
+	card.add_theme_stylebox_override("panel", card_sb)
 	card.tooltip_text = node.description
 
 	var vbox := VBoxContainer.new()
-	vbox.add_theme_constant_override("separation", 4)
+	vbox.add_theme_constant_override("separation", 5)
 	card.add_child(vbox)
 
-	# Top line: Tier + Title
+	# Top line: Roman Tier Pill + Theorem Title
 	var hdr := HBoxContainer.new()
+	hdr.add_theme_constant_override("separation", 6)
 	vbox.add_child(hdr)
 
+	var roman := ROMAN_TIERS[clampi(node.tier, 0, ROMAN_TIERS.size() - 1)]
+	var tier_pill := PanelContainer.new()
+	tier_pill.add_theme_stylebox_override("panel", _make_style(border.darkened(0.75), border, 5, 1, 3))
+	hdr.add_child(tier_pill)
+
 	var tier_lbl := Label.new()
-	tier_lbl.text = "T%d" % node.tier
+	tier_lbl.text = roman
 	tier_lbl.add_theme_font_size_override("font_size", 10)
 	tier_lbl.add_theme_color_override("font_color", border)
-	hdr.add_child(tier_lbl)
+	tier_pill.add_child(tier_lbl)
 
 	var title := Label.new()
 	title.text = node.title
@@ -309,6 +424,7 @@ func _create_tech_card(node: TechNode) -> PanelContainer:
 		var r_lbl_txt := str(req.get("label", req.get("target", "#")))
 
 		var r_row := HBoxContainer.new()
+		r_row.add_theme_constant_override("separation", 6)
 		vbox.add_child(r_row)
 
 		var rl := Label.new()
@@ -318,26 +434,30 @@ func _create_tech_card(node: TechNode) -> PanelContainer:
 		r_row.add_child(rl)
 
 		var pb := ProgressBar.new()
-		pb.custom_minimum_size = Vector2(64, 10)
+		pb.custom_minimum_size = Vector2(60, 8)
 		pb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		pb.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 		pb.show_percentage = false
 		pb.max_value = float(need)
 		pb.value = float(mini(have, need))
+		var pbg := StyleBoxFlat.new()
+		pbg.bg_color = COLOR_FLOOR
+		pbg.set_corner_radius_all(3)
+		pb.add_theme_stylebox_override("background", pbg)
 		var fill := StyleBoxFlat.new()
 		fill.bg_color = COLOR_EMERALD if have >= need else COLOR_CYAN
-		fill.set_corner_radius_all(2)
+		fill.set_corner_radius_all(3)
 		pb.add_theme_stylebox_override("fill", fill)
 		r_row.add_child(pb)
 
 	# Action row
 	var act_row := HBoxContainer.new()
-	act_row.add_theme_constant_override("separation", 4)
+	act_row.add_theme_constant_override("separation", 6)
 	vbox.add_child(act_row)
 
 	if unlocked:
 		var done_lbl := Label.new()
-		done_lbl.text = "✓ UNLOCKED"
+		done_lbl.text = "✓ PROVED"
 		done_lbl.add_theme_font_size_override("font_size", 11)
 		done_lbl.add_theme_color_override("font_color", COLOR_EMERALD)
 		done_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
@@ -347,7 +467,7 @@ func _create_tech_card(node: TechNode) -> PanelContainer:
 		var reqs_met := research_manager.are_number_requirements_met(node.id)
 		if not reqs_met:
 			var track_btn := Button.new()
-			track_btn.text = "Tracking" if is_active else "Track Research"
+			track_btn.text = "★ Studying" if is_active else "Study Theorem"
 			track_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 			track_btn.add_theme_font_size_override("font_size", 11)
 			track_btn.focus_mode = Control.FOCUS_NONE
@@ -359,13 +479,13 @@ func _create_tech_card(node: TechNode) -> PanelContainer:
 			act_row.add_child(track_btn)
 
 			var cost_tag := Label.new()
-			cost_tag.text = "$%.0f" % node.credit_cost
+			cost_tag.text = "◈ %.0f" % node.credit_cost
 			cost_tag.add_theme_font_size_override("font_size", 11)
-			cost_tag.add_theme_color_override("font_color", COLOR_AMBER)
+			cost_tag.add_theme_color_override("font_color", COLOR_GOLD)
 			act_row.add_child(cost_tag)
 		else:
 			var unlock_btn := Button.new()
-			unlock_btn.text = "Unlock ($%.0f)" % node.credit_cost if node.credit_cost > 0.0 else "Unlock (Free)"
+			unlock_btn.text = "Prove (◈ %.0f)" % node.credit_cost if node.credit_cost > 0.0 else "Prove (Free)"
 			unlock_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 			unlock_btn.disabled = not can_complete
 			unlock_btn.add_theme_font_size_override("font_size", 11)
@@ -378,7 +498,7 @@ func _create_tech_card(node: TechNode) -> PanelContainer:
 			act_row.add_child(unlock_btn)
 	else:
 		var lock_lbl := Label.new()
-		lock_lbl.text = "Locked  •  $%.0f" % node.credit_cost
+		lock_lbl.text = "Locked  ·  ◈ %.0f" % node.credit_cost
 		lock_lbl.add_theme_font_size_override("font_size", 11)
 		lock_lbl.add_theme_color_override("font_color", COLOR_MUTED)
 		lock_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
@@ -390,13 +510,27 @@ func _create_tech_card(node: TechNode) -> PanelContainer:
 
 func _summarize_unlocks(node: TechNode) -> String:
 	var parts: Array[String] = []
+	var reg: Node = get_tree().root.get_node_or_null("GameRegistry") if is_inside_tree() and get_tree() != null else null
+	var wire_names := {
+		"wire_mk1": "Conduit Mk I",
+		"wire_mk2": "Gilded Conduit Mk II",
+		"wire_mk3": "Prismatic Bus Mk III",
+		"crossing": "Orthogonal Bridge",
+	}
 	for b in node.unlocks_buildings:
-		parts.append(String(b).replace("_", " ").capitalize())
+		var b_str := String(b)
+		if wire_names.has(b_str):
+			parts.append(wire_names[b_str])
+		elif reg != null and reg.has_method("get_building"):
+			var bdef = reg.get_building(b)
+			parts.append(bdef.display_name if bdef != null else b_str.replace("_", " ").capitalize())
+		else:
+			parts.append(b_str.replace("_", " ").capitalize())
 	if not node.unlocks_digits.is_empty():
 		var ds: Array[String] = []
 		for d in node.unlocks_digits:
-			ds.append(str(d))
-		parts.append("Digits: " + ",".join(ds))
+			ds.append("−1" if int(d) == -1 else str(d))
+		parts.append("Axioms: " + ",".join(ds))
 	if not node.unlocks_formula_ops.is_empty():
 		var ops: Array[String] = []
 		for i in range(mini(node.unlocks_formula_ops.size(), 4)):
@@ -406,28 +540,28 @@ func _summarize_unlocks(node: TechNode) -> String:
 	for k in node.global_modifiers.keys():
 		match str(k):
 			"wire_speed_mult":
-				parts.append("Wire ×%.2g" % float(node.global_modifiers[k]))
+				parts.append("Conduit ×%.2f" % float(node.global_modifiers[k]))
 			"compute_bonus":
-				parts.append("+%.0f CU" % float(node.global_modifiers[k]))
+				parts.append("+%.0f Φ" % float(node.global_modifiers[k]))
 			"market_price_mult":
-				parts.append("Market ×%.2g" % float(node.global_modifiers[k]))
+				parts.append("Proofs ×%.2f" % float(node.global_modifiers[k]))
 			"standing_orders":
 				if bool(node.global_modifiers[k]):
-					parts.append("Standing Orders")
+					parts.append("Standing Proofs")
 			"contract_slots":
-				parts.append("+%d Contract" % int(node.global_modifiers[k]))
+				parts.append("+%d Commission" % int(node.global_modifiers[k]))
 			"formula_complexity_cap":
 				parts.append("Cap %d" % int(node.global_modifiers[k]))
-	return " • ".join(parts) if not parts.is_empty() else node.description
+	return " · ".join(parts) if not parts.is_empty() else node.description
 
 
 func _update_header_credits() -> void:
 	if economy_manager == null or not is_instance_valid(_credits_label):
 		return
 	if economy_manager.sandbox_free_mode:
-		_credits_label.text = "Credits: $∞"
+		_credits_label.text = "◈ ∞ Proofs"
 	else:
-		_credits_label.text = "Credits: $%.1f" % economy_manager.credits
+		_credits_label.text = "◈ %.1f Proofs" % economy_manager.credits
 
 
 func _on_active_changed(_tech_id: StringName) -> void:
@@ -456,12 +590,18 @@ func _make_style(bg: Color, border: Color, radius: int, bw: int, pad: int) -> St
 
 
 func _style_btn(btn: Button, active: bool = false, accent: Color = COLOR_CYAN) -> void:
-	var bg := Color(0.11, 0.28, 0.36) if active else Color(0.13, 0.16, 0.22)
-	var border := accent if active else COLOR_SLATE
-	btn.add_theme_stylebox_override("normal", _make_style(bg, border, 5, 2 if active else 1, 5))
-	btn.add_theme_stylebox_override("hover", _make_style(bg.lightened(0.08), accent, 5, 2, 5))
-	btn.add_theme_stylebox_override("pressed", _make_style(bg.darkened(0.15), accent, 5, 2, 5))
-	btn.add_theme_stylebox_override("disabled", _make_style(Color(0.10, 0.11, 0.15, 0.7), COLOR_DIM, 5, 1, 5))
+	var active_bg := Color(
+		lerpf(COLOR_CARD.r, accent.r, 0.24),
+		lerpf(COLOR_CARD.g, accent.g, 0.24),
+		lerpf(COLOR_CARD.b, accent.b, 0.24),
+		0.98
+	)
+	var bg := active_bg if active else COLOR_CARD
+	var border := accent if active else COLOR_HIGHLIGHT
+	btn.add_theme_stylebox_override("normal", _make_style(bg, border, 7, 2 if active else 1, 6))
+	btn.add_theme_stylebox_override("hover", _make_style(bg.lightened(0.08), accent, 7, 2, 6))
+	btn.add_theme_stylebox_override("pressed", _make_style(bg.darkened(0.15), accent, 7, 2, 6))
+	btn.add_theme_stylebox_override("disabled", _make_style(COLOR_CARD_LOCKED, COLOR_DIM, 7, 1, 6))
 	btn.add_theme_color_override("font_color", COLOR_TEXT)
 	btn.add_theme_color_override("font_disabled_color", COLOR_MUTED)
 

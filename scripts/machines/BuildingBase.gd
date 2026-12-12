@@ -3,6 +3,7 @@ class_name BuildingBase
 
 const TILE_SIZE: int = 16
 const THROUGHPUT_WINDOW_TICKS: int = 40 # 2.0 seconds at 20 TPS
+const ThemePal = preload("res://scripts/ui/MathTheme.gd")
 
 enum Status {
 	IDLE = 0,
@@ -39,6 +40,12 @@ var _out_window_sum: int = 0
 
 var _icon_tex: Texture2D = null
 var _redraw_dirty: bool = true
+
+# Smooth procedural animation state (zero CPU cost when idle)
+var _anim_phase: float = 0.0
+var _emit_flash: float = 0.0
+var _receive_flash: float = 0.0
+var _visual_progress: float = 0.0
 
 static var _texture_cache: Dictionary = {}
 
@@ -95,6 +102,7 @@ func setup(p_building_id: int, p_def: BuildingDefinition, p_origin_tile: Vector2
 	var eff_fp := get_effective_footprint()
 	position = Vector2(origin_tile) * float(TILE_SIZE) + Vector2(eff_fp) * (float(TILE_SIZE) * 0.5)
 	z_index = 5
+	_anim_phase = fmod(float(maxi(0, building_id)) * 1.37, TAU)
 	_on_setup()
 	queue_redraw()
 
@@ -179,6 +187,7 @@ func receive_at_port(port_idx: int, value: Variant) -> bool:
 	var buf: Array = input_buffers[port_idx]
 	buf.append(value)
 	_in_tick_accum += 1
+	trigger_receive_flash(0.75)
 	_on_item_received(port_idx, value)
 	_redraw_dirty = true
 	return true
@@ -203,6 +212,7 @@ func push_output_at_port(port_idx: int, value: Variant) -> bool:
 		return false
 	var buf: Array = output_buffers[port_idx]
 	buf.append(value)
+	trigger_emit_flash(1.0)
 	_redraw_dirty = true
 	return true
 
@@ -383,36 +393,12 @@ func _status_name() -> String:
 
 func _get_category_color() -> Color:
 	if definition == null:
-		return Color(0.45, 0.55, 0.70)
-	match definition.category:
-		"Sources":
-			return Color(0.18, 0.80, 0.56)
-		"Operators":
-			return Color(0.24, 0.68, 0.96)
-		"Routing":
-			return Color(0.95, 0.68, 0.22)
-		"Formulas":
-			return Color(0.72, 0.42, 0.98)
-		"Utility":
-			return Color(0.95, 0.85, 0.30)
-		"Defense":
-			return Color(0.92, 0.30, 0.34)
-		_:
-			return Color(0.55, 0.65, 0.80)
+		return ThemePal.ACCENT_DEFAULT
+	return ThemePal.get_category_color(definition.category)
 
 
 func _get_status_color() -> Color:
-	match status:
-		Status.RUNNING:
-			return Color(0.25, 0.92, 0.45)
-		Status.STARVED:
-			return Color(0.96, 0.82, 0.25)
-		Status.BLOCKED:
-			return Color(0.98, 0.55, 0.20)
-		Status.ERROR:
-			return Color(0.96, 0.24, 0.28)
-		_:
-			return Color(0.48, 0.54, 0.62)
+	return ThemePal.get_status_color(status)
 
 
 func _get_display_symbol() -> String:
@@ -425,75 +411,299 @@ func _get_display_subtitle() -> String:
 	return ""
 
 
+func trigger_emit_flash(strength: float = 1.0) -> void:
+	_emit_flash = maxf(_emit_flash, clampf(strength, 0.0, 1.25))
+
+
+func trigger_receive_flash(strength: float = 0.8) -> void:
+	_receive_flash = maxf(_receive_flash, clampf(strength, 0.0, 1.25))
+
+
+func _get_normalized_cycle_progress() -> float:
+	if definition == null:
+		return 0.0
+	var needed := float(maxi(1, definition.base_cycle_ticks))
+	return clampf(cycle_progress / needed, 0.0, 1.0)
+
+
+func _is_visually_active() -> bool:
+	return (
+		status == Status.RUNNING
+		or status == Status.ERROR
+		or _emit_flash > 0.005
+		or _receive_flash > 0.005
+		or selected
+		or hovered
+	)
+
+
+func _on_visual_process(_delta: float) -> void:
+	pass
+
+
+func _process(delta: float) -> void:
+	var active := _is_visually_active()
+	if not active:
+		if _visual_progress > 0.005 and status == Status.IDLE:
+			_visual_progress = maxf(0.0, _visual_progress - delta * 4.0)
+			queue_redraw()
+		return
+
+	_anim_phase += delta
+	if _anim_phase > TAU * 120.0:
+		_anim_phase -= TAU * 120.0
+
+	if _emit_flash > 0.0:
+		_emit_flash = maxf(0.0, _emit_flash - delta * 3.0)
+	if _receive_flash > 0.0:
+		_receive_flash = maxf(0.0, _receive_flash - delta * 3.6)
+
+	var target_prog := _get_normalized_cycle_progress()
+	if target_prog < _visual_progress - 0.45:
+		_visual_progress = target_prog
+	else:
+		_visual_progress = lerpf(_visual_progress, target_prog, minf(1.0, delta * 18.0))
+
+	_on_visual_process(delta)
+	queue_redraw()
+
+
+static func _format_port_label(raw_label: String) -> String:
+	match raw_label:
+		"A":
+			return "a"
+		"B":
+			return "b"
+		"C":
+			return "c"
+		"D":
+			return "d"
+		"T":
+			return "⊤"
+		"F":
+			return "⊥"
+		_:
+			return raw_label
+
+
+func _draw_rounded_rect(r: Rect2, radius: float, fill_col: Color, border_col: Color = Color.TRANSPARENT, border_w: float = 1.0) -> void:
+	var pts := ThemePal.rounded_rect_points(r, radius, 4)
+	if fill_col.a > 0.001:
+		draw_colored_polygon(pts, fill_col)
+	if border_col.a > 0.001 and border_w > 0.0:
+		var closed := PackedVector2Array(pts)
+		closed.append(pts[0])
+		draw_polyline(closed, border_col, border_w, true)
+
+
+func _draw_centered_text(font: Font, pos: Vector2, text: String, font_size: int, col: Color, shadow: bool = true) -> void:
+	if font == null or text == "":
+		return
+	var dim := font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size)
+	var draw_pos := Vector2(pos.x - dim.x * 0.5, pos.y + dim.y * 0.30)
+	if shadow:
+		draw_string(font, draw_pos + Vector2(0.0, 0.8), text, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size, Color(0.0, 0.0, 0.0, 0.65))
+	draw_string(font, draw_pos, text, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size, col)
+
+
+func _draw_machine_interior(well_rect: Rect2, accent: Color, font: Font) -> void:
+	if font == null:
+		return
+	var sym := _get_display_symbol()
+	var sub := _get_display_subtitle()
+	var sym_size := 11 if well_rect.size.x <= 26.0 else 13
+	if sym.length() > 4:
+		sym_size = 9
+	var center := well_rect.get_center()
+	var y_off := -3.0 if sub != "" else 0.0
+	_draw_centered_text(font, center + Vector2(0.0, y_off), sym, sym_size, ThemePal.TEXT_PRIMARY)
+	if sub != "":
+		_draw_centered_text(font, center + Vector2(0.0, 7.5), sub, 7, accent.lightened(0.30))
+
+
 func _draw() -> void:
 	var fp := get_effective_footprint()
 	var size_px := Vector2(fp) * float(TILE_SIZE)
 	var half := size_px * 0.5
 	var rect := Rect2(-half, size_px)
+	var body_rect := rect.grow(-0.6)
 	var accent := _get_category_color()
+	var radius := 3.0 if fp.x <= 2 else 4.5
+	var flash_glow := clampf(_emit_flash, 0.0, 1.0)
 
-	# Base chassis
-	draw_rect(rect, Color(0.11, 0.13, 0.18, 0.96), true)
-	draw_rect(rect.grow(-2.0), Color(0.15, 0.18, 0.24, 0.96), true)
+	# 1. Soft drop shadow
+	var shadow_rect := Rect2(body_rect.position + Vector2(2.0, 3.0), body_rect.size)
+	_draw_rounded_rect(shadow_rect, radius, ThemePal.DROP_SHADOW)
 
-	# Optional subtle texture underlay
+	# 2. Selection / hover luminous halo
+	if selected:
+		var pulse := 0.20 + 0.08 * sin(_anim_phase * 4.0)
+		_draw_rounded_rect(body_rect.grow(2.6), radius + 2.0, Color(accent.r, accent.g, accent.b, pulse))
+		_draw_rounded_rect(body_rect.grow(1.4), radius + 1.0, Color(0.93, 0.96, 1.0, 0.16))
+	elif hovered:
+		_draw_rounded_rect(body_rect.grow(1.8), radius + 1.4, Color(accent.r, accent.g, accent.b, 0.16))
+
+	# 3. Beveled industrial drafting chassis
+	var chassis_fill := ThemePal.CHASSIS_DARK.lerp(accent, flash_glow * 0.08)
+	var border_col := ThemePal.BORDER_SLATE
+	var border_w := 1.1
+	if selected:
+		border_col = accent.lightened(0.45)
+		border_w = 1.8
+	elif hovered:
+		border_col = accent.lerp(ThemePal.TEXT_PRIMARY, 0.25)
+		border_w = 1.4
+	elif flash_glow > 0.05:
+		border_col = ThemePal.BORDER_SLATE.lerp(accent, flash_glow * 0.55)
+	_draw_rounded_rect(body_rect, radius, chassis_fill, border_col, border_w)
+
+	# Subtle top chamfer highlight
+	var top_inset := radius + 1.0
+	draw_line(
+		Vector2(body_rect.position.x + top_inset, body_rect.position.y + 0.9),
+		Vector2(body_rect.end.x - top_inset, body_rect.position.y + 0.9),
+		Color(1.0, 1.0, 1.0, 0.08),
+		1.0
+	)
+
+	# 4. Luminous top accent bar in category color
+	var bar_margin := 4.5 if fp.x <= 2 else 7.0
+	var bar_y := body_rect.position.y + 1.8
+	var bar_col := accent.lightened(flash_glow * 0.30)
+	draw_line(
+		Vector2(body_rect.position.x + bar_margin, bar_y),
+		Vector2(body_rect.end.x - bar_margin, bar_y),
+		Color(bar_col.r, bar_col.g, bar_col.b, 0.22),
+		3.2
+	)
+	draw_line(
+		Vector2(body_rect.position.x + bar_margin, bar_y),
+		Vector2(body_rect.end.x - bar_margin, bar_y),
+		bar_col,
+		1.5
+	)
+
+	# 5. Inner recessed slate plate
+	var well_inset := 3.6 if fp.x <= 2 else 4.5
+	var well_rect := body_rect.grow(-well_inset)
+	var well_radius := 2.0 if fp.x <= 2 else 3.0
+	_draw_rounded_rect(
+		well_rect,
+		well_radius,
+		ThemePal.RECESSED_WELL,
+		Color(0.16, 0.24, 0.37, 0.85),
+		0.9
+	)
+
+	# 6. Four-corner brass registration ticks
+	var tick_rect := body_rect.grow(-1.6)
+	var tlen := 2.2 if fp.x <= 2 else 3.5
+	var tcol := ThemePal.BRASS_TICK
+	# Top-left
+	draw_line(tick_rect.position, tick_rect.position + Vector2(tlen, 0.0), tcol, 0.9)
+	draw_line(tick_rect.position, tick_rect.position + Vector2(0.0, tlen), tcol, 0.9)
+	# Top-right
+	var tr := Vector2(tick_rect.end.x, tick_rect.position.y)
+	draw_line(tr, tr + Vector2(-tlen, 0.0), tcol, 0.9)
+	draw_line(tr, tr + Vector2(0.0, tlen), tcol, 0.9)
+	# Bottom-left
+	var bl := Vector2(tick_rect.position.x, tick_rect.end.y)
+	draw_line(bl, bl + Vector2(tlen, 0.0), tcol, 0.9)
+	draw_line(bl, bl + Vector2(0.0, -tlen), tcol, 0.9)
+	# Bottom-right
+	draw_line(tick_rect.end, tick_rect.end + Vector2(-tlen, 0.0), tcol, 0.9)
+	draw_line(tick_rect.end, tick_rect.end + Vector2(0.0, -tlen), tcol, 0.9)
+
+	# Optional legacy texture underlay (only if explicitly provided)
 	if _icon_tex != null:
-		draw_texture_rect(_icon_tex, rect.grow(-3.0), false, Color(1.0, 1.0, 1.0, 0.32))
-
-	# Outer frame
-	var border_col := accent if not selected else Color(1.0, 1.0, 1.0)
-	var border_w := 2.0 if selected else (1.5 if hovered else 1.2)
-	draw_rect(rect.grow(-0.6), border_col, false, border_w)
-
-	# Corner accent bars
-	draw_line(rect.position + Vector2(2, 2), rect.position + Vector2(minf(10.0, size_px.x * 0.3), 2), accent, 2.0)
-
-	# Status LED (top-right)
-	var led_pos := Vector2(half.x - 5.0, -half.y + 5.0)
-	draw_circle(led_pos, 2.5, _get_status_color())
+		draw_texture_rect(_icon_tex, well_rect.grow(-1.0), false, Color(1.0, 1.0, 1.0, 0.25))
 
 	var font: Font = ThemeDB.fallback_font
 
-	# Draw ports
+	# 7. Subclass procedural mathematical artwork
+	_draw_machine_interior(well_rect, accent, font)
+
+	# 8. Crisp Port Sockets (recessed plate + directional chevron + compact math label)
 	if definition != null:
 		for i in range(definition.ports.size()):
 			var p := definition.ports[i]
 			var lt := get_port_local_tile(i)
 			var facing := get_port_world_facing(i)
+			var fvec := Vector2(facing)
+			var perp := Vector2(-fvec.y, fvec.x)
 			var tile_center := -half + (Vector2(lt) + Vector2(0.5, 0.5)) * float(TILE_SIZE)
-			var edge_pos := tile_center + Vector2(facing) * (float(TILE_SIZE) * 0.5 - 2.0)
-			var port_col := Color(0.18, 0.86, 0.78) if p.role == PortDef.Role.INPUT else Color(0.98, 0.68, 0.20)
+			var edge_pos := tile_center + fvec * (float(TILE_SIZE) * 0.5 - 1.2)
+			var is_input := (p.role == PortDef.Role.INPUT)
+			var port_col := ThemePal.PORT_INPUT if is_input else ThemePal.PORT_OUTPUT
 
-			# Arrow points INWARD for INPUT, OUTWARD for OUTPUT
-			var arrow_dir := Vector2(-facing) if p.role == PortDef.Role.INPUT else Vector2(facing)
-			var perp := Vector2(-arrow_dir.y, arrow_dir.x)
-			var tip := edge_pos + arrow_dir * 3.0
-			var base_center := edge_pos - arrow_dir * 2.5
+			var buf: Array = input_buffers[i] if is_input else output_buffers[i]
+			var has_items := not buf.is_empty()
+			var active_col := port_col.lightened(0.25) if has_items else port_col
+
+			# Recessed edge socket plate
+			var plate_half_w := 3.6
+			var plate_depth := 3.2
+			var outer_c := edge_pos + fvec * 0.7
+			var inner_c := edge_pos - fvec * plate_depth
+			var plate_pts := PackedVector2Array([
+				outer_c + perp * plate_half_w,
+				outer_c - perp * plate_half_w,
+				inner_c - perp * plate_half_w,
+				inner_c + perp * plate_half_w,
+			])
+			draw_colored_polygon(plate_pts, ThemePal.SOCKET_WELL)
+			var plate_closed := PackedVector2Array(plate_pts)
+			plate_closed.append(plate_pts[0])
+			draw_polyline(plate_closed, Color(active_col.r, active_col.g, active_col.b, 0.65), 0.9, true)
+
+			# Unmistakable directional chevron (INWARD for INPUT, OUTWARD for OUTPUT)
+			var arrow_dir := -fvec if is_input else fvec
+			var a_perp := Vector2(-arrow_dir.y, arrow_dir.x)
+			var chev_center := edge_pos - fvec * 1.1
+			var tip := chev_center + arrow_dir * 2.1
+			var base_c := chev_center - arrow_dir * 1.6
 			var tri := PackedVector2Array([
 				tip,
-				base_center + perp * 3.2,
-				base_center - perp * 3.2,
+				base_c + a_perp * 2.5,
+				base_c - a_perp * 2.5,
 			])
-			draw_colored_polygon(tri, port_col)
+			draw_colored_polygon(tri, active_col)
 
+			# Compact port label (a, b, Q, R, ⊤, ⊥)
 			if p.label != "" and font != null:
-				var lbl_pos := tile_center - Vector2(facing) * 1.5
-				var fsize := 8
-				var tsize := font.get_string_size(p.label, HORIZONTAL_ALIGNMENT_CENTER, -1, fsize)
-				draw_string(font, lbl_pos + Vector2(-tsize.x * 0.5, tsize.y * 0.3), p.label, HORIZONTAL_ALIGNMENT_LEFT, -1, fsize, port_col.lightened(0.25))
+				var disp_lbl := _format_port_label(p.label)
+				var lbl_pos := edge_pos - fvec * 5.6
+				var fsize := 7 if fp.x <= 2 else 8
+				_draw_centered_text(font, lbl_pos, disp_lbl, fsize, active_col.lightened(0.32), true)
 
-	# Center symbol & subtitle
-	if font != null:
-		var sym := _get_display_symbol()
-		var sub := _get_display_subtitle()
-		var sym_size := 12 if fp.x <= 2 else 14
-		if sym.length() > 4:
-			sym_size = 10
-		var sym_dim := font.get_string_size(sym, HORIZONTAL_ALIGNMENT_CENTER, -1, sym_size)
-		var y_offset := -2.0 if sub != "" else 4.0
-		draw_string(font, Vector2(-sym_dim.x * 0.5, y_offset), sym, HORIZONTAL_ALIGNMENT_LEFT, -1, sym_size, Color(0.94, 0.96, 1.0))
+	# 9. Soft glowing Status LED ring (top-right corner)
+	var led_col := _get_status_color()
+	var led_offset := 3.8 if fp.x <= 2 else 5.0
+	var led_pos := Vector2(half.x - led_offset, -half.y + led_offset)
+	var led_pulse := 1.0
+	if status == Status.RUNNING:
+		led_pulse = 0.68 + 0.32 * sin(_anim_phase * 3.6)
+	elif status == Status.ERROR:
+		led_pulse = 0.45 + 0.55 * sin(_anim_phase * 8.5)
+	draw_circle(led_pos, 3.2, Color(led_col.r, led_col.g, led_col.b, 0.24 * led_pulse))
+	draw_circle(led_pos, 2.0, ThemePal.SOCKET_WELL)
+	draw_circle(led_pos, 1.4, led_col.lightened(0.18 * led_pulse))
+	draw_circle(led_pos + Vector2(-0.4, -0.4), 0.45, Color(1.0, 1.0, 1.0, 0.72 * led_pulse))
 
-		if sub != "":
-			var sub_size := 8 if fp.x <= 2 else 9
-			var sub_dim := font.get_string_size(sub, HORIZONTAL_ALIGNMENT_CENTER, -1, sub_size)
-			draw_string(font, Vector2(-sub_dim.x * 0.5, 10.0), sub, HORIZONTAL_ALIGNMENT_LEFT, -1, sub_size, accent.lightened(0.35))
+	# 10. Selection corner brackets
+	if selected:
+		var br_r := body_rect.grow(1.8)
+		var blen := 4.5 if fp.x <= 2 else 6.5
+		var bcol := ThemePal.TEXT_PRIMARY
+		var corners_pos: Array[Vector2] = [
+			br_r.position,
+			Vector2(br_r.end.x, br_r.position.y),
+			Vector2(br_r.position.x, br_r.end.y),
+			br_r.end,
+		]
+		var dirs_x: Array[float] = [1.0, -1.0, 1.0, -1.0]
+		var dirs_y: Array[float] = [1.0, 1.0, -1.0, -1.0]
+		for c in range(4):
+			var cp := corners_pos[c]
+			draw_line(cp, cp + Vector2(dirs_x[c] * blen, 0.0), bcol, 1.4)
+			draw_line(cp, cp + Vector2(0.0, dirs_y[c] * blen), bcol, 1.4)

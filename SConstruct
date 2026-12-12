@@ -1,5 +1,6 @@
 #!/usr/bin/env python
 import os
+import shutil
 import subprocess
 
 if os.environ.get("VCINSTALLDIR") and os.environ.get("INCLUDE") and os.environ.get("LIB"):
@@ -32,7 +33,8 @@ if env.get("is_msvc"):
                 lines.append('"{}"'.format(obj))
             with open(rsp_path, "w", encoding="utf-8") as f:
                 f.write("\n".join(lines) + "\n")
-            res = subprocess.run(["lib", "@{}".format(rsp_path)], env=env["ENV"])
+            lib_exe = shutil.which("lib", path=env["ENV"].get("PATH", "")) or "lib"
+            res = subprocess.run([lib_exe, "@{}".format(rsp_path)], env=env["ENV"])
             if res.returncode != 0:
                 return res.returncode
         try:

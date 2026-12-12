@@ -10,7 +10,60 @@ namespace godot {
 
 namespace {
 
-constexpr double PI_VAL = 3.14159265358979323846;
+inline Color hex_color(uint32_t rgb, float a = 1.0f) noexcept {
+	return Color(
+			static_cast<float>((rgb >> 16) & 0xFFU) / 255.0f,
+			static_cast<float>((rgb >> 8) & 0xFFU) / 255.0f,
+			static_cast<float>(rgb & 0xFFU) / 255.0f,
+			a);
+}
+
+// Canonical conduit & badge palette (matches factory-artist & ui-stylist)
+const Color CONDUIT_RAIL_EDGE = hex_color(0x24344F, 1.0f);
+const Color CONDUIT_TRACK_BG = hex_color(0x121C2E, 1.0f);
+const Color UNDERPASS_SHADOW = Color(0.02f, 0.04f, 0.09f, 0.88f);
+const Color BRIDGE_DECK_RAIL = hex_color(0x364C70, 1.0f);
+const Color BRIDGE_GUARD_RAIL = hex_color(0x7B93B8, 0.92f);
+
+const Color BRASS_OUTER_RIM = hex_color(0x785622, 1.0f);
+const Color BRASS_RING = hex_color(0xE0AE4B, 1.0f);
+const Color BRASS_HIGHLIGHT = hex_color(0xF8DF9C, 0.90f);
+
+const Color BADGE_SHADOW = Color(0.0f, 0.0f, 0.0f, 0.45f);
+const Color BADGE_DIGIT_FILL = hex_color(0x1B263B, 1.0f);
+const Color BADGE_DIGIT_RIM = hex_color(0xF1E9D2, 1.0f);
+const Color BADGE_DIGIT_TEXT = hex_color(0xFBF7EC, 1.0f);
+
+const Color BADGE_INT_FILL = hex_color(0x0E2A3D, 1.0f);
+const Color BADGE_INT_RIM = hex_color(0x4CC9F0, 1.0f);
+const Color BADGE_INT_TEXT = hex_color(0xECFAFF, 1.0f);
+
+const Color BADGE_PRIME_RIM = hex_color(0xF4B942, 1.0f);
+const Color BADGE_PRIME_TEXT = hex_color(0xFEF3C7, 1.0f);
+
+const Color BADGE_NEG_FILL = hex_color(0x361824, 1.0f);
+const Color BADGE_NEG_RIM = hex_color(0xFB7185, 1.0f);
+const Color BADGE_NEG_TEXT = hex_color(0xFFE4EA, 1.0f);
+
+const Color BADGE_RAT_FILL = hex_color(0x0F2F28, 1.0f);
+const Color BADGE_RAT_RIM = hex_color(0x34D399, 1.0f);
+const Color BADGE_RAT_TEXT = hex_color(0xD1FAE5, 1.0f);
+
+const Color BADGE_FLT_FILL = hex_color(0x26193B, 1.0f);
+const Color BADGE_FLT_RIM = hex_color(0xC084FC, 1.0f);
+const Color BADGE_FLT_TEXT = hex_color(0xF3E8FF, 1.0f);
+
+const Color BADGE_ERR_FILL = hex_color(0x7F1D1D, 1.0f);
+const Color BADGE_ERR_RIM = hex_color(0xF87171, 1.0f);
+const Color BADGE_ERR_TEXT = hex_color(0xFEE2E2, 1.0f);
+
+struct BadgeStyle {
+	Color fill;
+	Color rim;
+	Color text;
+	bool is_prime_gold = false;
+	bool is_error = false;
+};
 
 inline uint64_t mul_mod_u64(uint64_t a, uint64_t b, uint64_t mod) noexcept {
 	uint64_t result = 0;
@@ -154,11 +207,19 @@ void FastWireSystem::_bind_methods() {
 }
 
 void FastWireSystem::_ready() {
-	if (ThemeDB::get_singleton() != nullptr) {
-		cached_font = ThemeDB::get_singleton()->get_fallback_font();
-	}
+	ensure_cached_font();
 	last_canvas_transform = get_canvas_transform();
 	visual_dirty = true;
+}
+
+void FastWireSystem::ensure_cached_font() {
+	if (!cached_font.is_valid() && ThemeDB::get_singleton() != nullptr) {
+		cached_font = ThemeDB::get_singleton()->get_fallback_font();
+	}
+	if (cached_font.is_valid() && !font_checked) {
+		font_has_empty_set = cached_font->has_char(0x2205);
+		font_checked = true;
+	}
 }
 
 void FastWireSystem::_process(double /*delta*/) {
@@ -339,63 +400,54 @@ String FastWireSystem::format_value_short(const MathValuePOD &v, int max_chars) 
 Color FastWireSystem::tier_fill_color(uint8_t tier) noexcept {
 	switch (tier) {
 		case 1:
-			return Color(0.20f, 0.72f, 0.92f, 1.0f); // Mk1 Steel/Cyan
+			return hex_color(0x38BDF8, 1.0f); // Mk I Calm Cerulean
 		case 2:
-			return Color(0.95f, 0.70f, 0.18f, 1.0f); // Mk2 Gold/Amber
+			return hex_color(0xF4B942, 1.0f); // Mk II Warm Gold
 		case 3:
-			return Color(0.74f, 0.36f, 1.00f, 1.0f); // Mk3 Violet/Neon
+			return hex_color(0xC084FC, 1.0f); // Mk III Luminous Amethyst
 		default:
-			return Color(0.20f, 0.72f, 0.92f, 1.0f);
+			return hex_color(0x38BDF8, 1.0f);
 	}
 }
 
-Color FastWireSystem::tier_outline_color(uint8_t tier) noexcept {
-	switch (tier) {
-		case 1:
-			return Color(0.08f, 0.12f, 0.18f, 1.0f);
-		case 2:
-			return Color(0.20f, 0.13f, 0.04f, 1.0f);
-		case 3:
-			return Color(0.14f, 0.06f, 0.22f, 1.0f);
-		default:
-			return Color(0.08f, 0.12f, 0.18f, 1.0f);
-	}
+Color FastWireSystem::tier_outline_color(uint8_t /*tier*/) noexcept {
+	return CONDUIT_RAIL_EDGE; // #24344F subtle rail edge
 }
 
 Color FastWireSystem::tier_pulse_color(uint8_t tier) noexcept {
 	switch (tier) {
 		case 1:
-			return Color(0.75f, 0.97f, 1.00f, 1.0f);
+			return hex_color(0xA5F3FC, 1.0f); // Glowing Cyan chevron
 		case 2:
-			return Color(1.00f, 0.95f, 0.72f, 1.0f);
+			return hex_color(0xFDE68A, 1.0f); // Sunlit Amber chevron
 		case 3:
-			return Color(0.96f, 0.82f, 1.00f, 1.0f);
+			return hex_color(0xF3E8FF, 1.0f); // Bright Lavender chevron
 		default:
-			return Color(0.75f, 0.97f, 1.00f, 1.0f);
+			return hex_color(0xA5F3FC, 1.0f);
 	}
 }
 
 Color FastWireSystem::value_badge_color(const MathValuePOD &v, double anim_t) noexcept {
 	switch (v.kind) {
 		case MathKind::ERROR: {
-			float pulse = 0.75f + 0.25f * static_cast<float>(std::sin(anim_t * 8.0));
-			return Color(0.96f * pulse, 0.16f, 0.20f, 1.0f);
+			float pulse = 0.85f + 0.15f * static_cast<float>(std::sin(anim_t * 5.0));
+			return Color(BADGE_ERR_FILL.r * pulse, BADGE_ERR_FILL.g * pulse, BADGE_ERR_FILL.b * pulse, 1.0f);
 		}
 		case MathKind::FLOAT:
-			return Color(0.60f, 0.34f, 0.92f, 1.0f); // Violet
+			return BADGE_FLT_FILL; // Deep violet #26193B
 		case MathKind::RATIONAL:
-			return Color(0.14f, 0.74f, 0.46f, 1.0f); // Emerald
+			return BADGE_RAT_FILL; // Deep emerald #0F2F28
 		case MathKind::INT: {
 			if (v.rat.num < 0) {
-				return Color(0.92f, 0.40f, 0.34f, 1.0f); // Coral
+				return BADGE_NEG_FILL; // Deep coral-plum #361824
 			}
 			if (v.rat.num >= 10) {
-				return Color(0.12f, 0.68f, 0.86f, 1.0f); // Cyan
+				return BADGE_INT_FILL; // Deep cerulean #0E2A3D
 			}
-			return Color(0.32f, 0.40f, 0.50f, 1.0f); // Slate (0..9)
+			return BADGE_DIGIT_FILL; // Deep slate #1B263B (0..9)
 		}
 		default:
-			return Color(0.32f, 0.40f, 0.50f, 1.0f);
+			return BADGE_DIGIT_FILL;
 	}
 }
 
@@ -1581,77 +1633,214 @@ void FastWireSystem::draw_chevron(Vector2 pos, float angle, float half_len, Colo
 	Vector2 fwd(c, s);
 	Vector2 right(-s, c);
 
-	Vector2 tip = pos + fwd * (half_len * 0.7f);
-	Vector2 wing_a = pos - fwd * (half_len * 0.55f) + right * (half_len * 0.75f);
-	Vector2 wing_b = pos - fwd * (half_len * 0.55f) - right * (half_len * 0.75f);
+	Vector2 tip = pos + fwd * (half_len * 0.70f);
+	Vector2 wing_a = pos - fwd * (half_len * 0.55f) + right * (half_len * 0.78f);
+	Vector2 wing_b = pos - fwd * (half_len * 0.55f) - right * (half_len * 0.78f);
 
-	PackedVector2Array pts;
-	pts.resize(3);
-	pts.set(0, wing_a);
-	pts.set(1, tip);
-	pts.set(2, wing_b);
-	draw_polyline(pts, color, width, false);
+	if (scratch_chevron_pts.size() != 3) {
+		scratch_chevron_pts.resize(3);
+	}
+	Vector2 *dst = scratch_chevron_pts.ptrw();
+	dst[0] = wing_a;
+	dst[1] = tip;
+	dst[2] = wing_b;
+	draw_polyline(scratch_chevron_pts, color, width, true);
+}
+
+void FastWireSystem::draw_pill(Vector2 center, float w, float h, Color color) {
+	float r = h * 0.5f;
+	if (w <= h + 0.25f) {
+		draw_circle(center, r, color);
+		return;
+	}
+	if (scratch_pill_pts.size() != 16) {
+		scratch_pill_pts.resize(16);
+	}
+	// Precomputed unit semicircle for 8 evenly spaced angles from -PI/2 to +PI/2
+	static constexpr float COS_ARC[8] = {
+		0.0000000f, 0.4338837f, 0.7818315f, 0.9749279f,
+		0.9749279f, 0.7818315f, 0.4338837f, 0.0000000f
+	};
+	static constexpr float SIN_ARC[8] = {
+		-1.0000000f, -0.9009689f, -0.6234898f, -0.2225209f,
+		0.2225209f, 0.6234898f, 0.9009689f, 1.0000000f
+	};
+
+	float half_straight = (w - h) * 0.5f;
+	Vector2 *dst = scratch_pill_pts.ptrw();
+	for (int i = 0; i < 8; i++) {
+		dst[i] = Vector2(center.x + half_straight + r * COS_ARC[i], center.y + r * SIN_ARC[i]);
+	}
+	for (int i = 0; i < 8; i++) {
+		dst[8 + i] = Vector2(center.x - half_straight - r * COS_ARC[i], center.y - r * SIN_ARC[i]);
+	}
+	draw_colored_polygon(scratch_pill_pts, color);
 }
 
 void FastWireSystem::draw_math_item(Vector2 pos, const MathValuePOD &val, float zoom) {
-	Color bg = value_badge_color(val, anim_time);
-	bool is_prime_gold = (val.kind == MathKind::INT && val.rat.num >= 10 && is_prime_i64(val.rat.num));
-	Color border = is_prime_gold ? Color(1.0f, 0.84f, 0.20f, 1.0f) : Color(0.06f, 0.08f, 0.12f, 0.95f);
-
-	// Far zoom LOD: crisp 6x6 colored pip
-	if (zoom < 0.35f) {
-		if (is_prime_gold || val.kind == MathKind::ERROR) {
-			draw_rect(Rect2(pos - Vector2(4.0f, 4.0f), Vector2(8.0f, 8.0f)), border, true);
+	BadgeStyle style;
+	switch (val.kind) {
+		case MathKind::ERROR: {
+			float pulse = 0.85f + 0.15f * static_cast<float>(std::sin(anim_time * 5.0));
+			style.fill = Color(BADGE_ERR_FILL.r * pulse, BADGE_ERR_FILL.g * pulse, BADGE_ERR_FILL.b * pulse, 1.0f);
+			style.rim = BADGE_ERR_RIM;
+			style.text = BADGE_ERR_TEXT;
+			style.is_error = true;
+			break;
 		}
-		draw_rect(Rect2(pos - Vector2(3.0f, 3.0f), Vector2(6.0f, 6.0f)), bg, true);
+		case MathKind::FLOAT:
+			style.fill = BADGE_FLT_FILL;
+			style.rim = BADGE_FLT_RIM;
+			style.text = BADGE_FLT_TEXT;
+			break;
+		case MathKind::RATIONAL:
+			style.fill = BADGE_RAT_FILL;
+			style.rim = BADGE_RAT_RIM;
+			style.text = BADGE_RAT_TEXT;
+			break;
+		case MathKind::INT:
+			if (val.rat.num < 0) {
+				style.fill = BADGE_NEG_FILL;
+				style.rim = BADGE_NEG_RIM;
+				style.text = BADGE_NEG_TEXT;
+			} else if (val.rat.num >= 10) {
+				bool prime = is_prime_i64(val.rat.num);
+				style.fill = BADGE_INT_FILL;
+				style.rim = prime ? BADGE_PRIME_RIM : BADGE_INT_RIM;
+				style.text = prime ? BADGE_PRIME_TEXT : BADGE_INT_TEXT;
+				style.is_prime_gold = prime;
+			} else {
+				style.fill = BADGE_DIGIT_FILL;
+				style.rim = BADGE_DIGIT_RIM;
+				style.text = BADGE_DIGIT_TEXT;
+			}
+			break;
+		default:
+			style.fill = BADGE_DIGIT_FILL;
+			style.rim = BADGE_DIGIT_RIM;
+			style.text = BADGE_DIGIT_TEXT;
+			break;
+	}
+
+	// Tier 1 LOD (zoom < 0.35): crisp glowing pip with drop shadow
+	if (zoom < 0.35f) {
+		draw_circle(pos + Vector2(0.8f, 1.2f), 3.4f, BADGE_SHADOW);
+		if (style.is_prime_gold) {
+			float halo_a = 0.24f + 0.08f * static_cast<float>(std::sin(anim_time * 3.8 + static_cast<double>(pos.x) * 0.05));
+			draw_circle(pos, 5.2f, Color(BADGE_PRIME_RIM, halo_a));
+		} else if (style.is_error) {
+			float err_a = 0.24f + 0.12f * (0.5f + 0.5f * static_cast<float>(std::sin(anim_time * 5.0)));
+			draw_circle(pos, 5.0f, Color(BADGE_ERR_RIM, err_a));
+		}
+		draw_circle(pos, 3.6f, style.rim);
+		draw_circle(pos, 2.3f, style.fill);
+		draw_circle(pos, 1.0f, style.rim.lightened(0.25f));
 		return;
 	}
 
-	if (!cached_font.is_valid() && ThemeDB::get_singleton() != nullptr) {
-		cached_font = ThemeDB::get_singleton()->get_fallback_font();
+	ensure_cached_font();
+
+	const bool full_lod = (zoom >= 0.75f);
+	int max_chars = full_lod ? 5 : 3;
+	String text;
+	if (style.is_error) {
+		text = (!full_lod && font_has_empty_set) ? String::chr(0x2205) : String("ERR");
+	} else {
+		text = format_value_short(val, max_chars);
 	}
 
-	int max_chars = (zoom >= 0.75f) ? 5 : 3;
-	String text = format_value_short(val, max_chars);
+	int font_size = full_lod ? 9 : 8;
+	float box_h = full_lod ? 12.0f : 10.5f;
+	float char_w = full_lod ? 5.6f : 5.1f;
+	float min_w = full_lod ? 12.2f : 10.6f;
+	float max_w = full_lod ? 36.0f : 28.0f;
+	float box_w = std::clamp(std::max(min_w, static_cast<float>(text.length()) * char_w + (full_lod ? 6.2f : 5.2f)), min_w, max_w);
+	float rim_pad = full_lod ? 2.0f : 1.8f;
 
-	int font_size = (zoom >= 0.75f) ? 9 : 8;
-	float box_h = (zoom >= 0.75f) ? 12.0f : 10.0f;
-	float box_w = std::max(12.0f, static_cast<float>(text.length()) * (font_size * 0.62f) + 5.0f);
-	if (box_w > 34.0f) {
-		box_w = 34.0f;
+	// Soft drop shadow behind pill
+	draw_pill(pos + Vector2(1.0f, 1.5f), box_w + rim_pad, box_h + rim_pad, BADGE_SHADOW);
+
+	// Soft luminous outer halo for primes & pulsing error warning
+	if (style.is_prime_gold) {
+		float shimmer = static_cast<float>(std::sin(anim_time * 3.8 + static_cast<double>(pos.x) * 0.06 + static_cast<double>(pos.y) * 0.04));
+		float halo_a = 0.22f + 0.08f * shimmer;
+		draw_pill(pos, box_w + 5.6f, box_h + 5.6f, Color(BADGE_PRIME_RIM, halo_a));
+	} else if (style.is_error) {
+		float err_a = 0.20f + 0.14f * (0.5f + 0.5f * static_cast<float>(std::sin(anim_time * 5.0)));
+		draw_pill(pos, box_w + 5.0f, box_h + 5.0f, Color(BADGE_ERR_RIM, err_a));
 	}
 
-	Rect2 outer(pos - Vector2(box_w * 0.5f + 1.0f, box_h * 0.5f + 1.0f), Vector2(box_w + 2.0f, box_h + 2.0f));
-	Rect2 inner(pos - Vector2(box_w * 0.5f, box_h * 0.5f), Vector2(box_w, box_h));
-	draw_rect(outer, border, true);
-	draw_rect(inner, bg, true);
+	// Crisp 1px luminous rim + deep badge fill
+	draw_pill(pos, box_w + rim_pad, box_h + rim_pad, style.rim);
+	draw_pill(pos, box_w, box_h, style.fill);
+
+	// Subtle upper sheen at close zoom for enamel-pill polish
+	if (full_lod) {
+		float sheen_w = std::max(2.0f, box_w - box_h * 0.75f);
+		draw_line(
+				Vector2(pos.x - sheen_w * 0.5f, pos.y - box_h * 0.5f + 1.3f),
+				Vector2(pos.x + sheen_w * 0.5f, pos.y - box_h * 0.5f + 1.3f),
+				Color(1.0f, 1.0f, 1.0f, 0.11f),
+				1.0f,
+				true);
+	}
 
 	if (cached_font.is_valid()) {
 		float ascent = cached_font->get_ascent(font_size);
 		Vector2 text_pos(pos.x - box_w * 0.5f, pos.y + ascent * 0.36f);
-		draw_string(cached_font, text_pos, text, HORIZONTAL_ALIGNMENT_CENTER, box_w, font_size, Color(1.0f, 1.0f, 1.0f, 1.0f));
+		draw_string(cached_font, text_pos, text, HORIZONTAL_ALIGNMENT_CENTER, box_w, font_size, style.text);
+	}
+
+	// Subtle golden sparkle glint on upper-right rim for primes at full zoom
+	if (full_lod && style.is_prime_gold) {
+		float tw = 0.55f + 0.45f * static_cast<float>(std::sin(anim_time * 4.5 + static_cast<double>(pos.x) * 0.09 + static_cast<double>(pos.y) * 0.07));
+		float arm = 1.3f + 0.7f * tw;
+		Vector2 glint(pos.x + box_w * 0.5f - 1.2f, pos.y - box_h * 0.5f + 0.6f);
+		Color spark(1.0f, 0.96f, 0.78f, 0.55f + 0.40f * tw);
+		draw_line(glint + Vector2(-arm, 0.0f), glint + Vector2(arm, 0.0f), spark, 0.9f, true);
+		draw_line(glint + Vector2(0.0f, -arm), glint + Vector2(0.0f, arm), spark, 0.9f, true);
 	}
 }
 
 void FastWireSystem::draw_wire_preview(Vector2i p, Vector2i in_dir, Vector2i out_dir) {
 	Vector2 center = wire_tile_to_pos(p);
 	uint8_t tier = clamp_tier(preview_tier);
-	Color c_fill = tier_fill_color(tier);
-	c_fill.a = 0.65f;
-	Color c_out = tier_outline_color(tier);
-	c_out.a = 0.65f;
+	Color c_core = tier_fill_color(tier);
+	Color c_pulse = tier_pulse_color(tier);
+	Color c_glow(c_core, 0.28f);
+	Color c_track(CONDUIT_TRACK_BG, 0.58f);
+	Color c_dash(c_core.lightened(0.15f), 0.90f);
+	Color c_arrow(c_pulse, 0.95f);
 
 	if (preview_wire_type == WIRE_CROSSING) {
-		draw_line(center + Vector2(-8.0f, 0.0f), center + Vector2(8.0f, 0.0f), c_out, 7.0f);
-		draw_line(center + Vector2(-8.0f, 0.0f), center + Vector2(8.0f, 0.0f), c_fill, 3.5f);
-		draw_line(center + Vector2(0.0f, -8.0f), center + Vector2(0.0f, 8.0f), c_out, 7.0f);
-		draw_line(center + Vector2(0.0f, -8.0f), center + Vector2(0.0f, 8.0f), c_fill, 3.5f);
+		Vector2 hl = center + Vector2(-8.0f, 0.0f);
+		Vector2 hr = center + Vector2(8.0f, 0.0f);
+		Vector2 vt = center + Vector2(0.0f, -8.0f);
+		Vector2 vb = center + Vector2(0.0f, 8.0f);
+
+		draw_line(hl, hr, c_glow, 8.2f);
+		draw_line(hl, hr, c_track, 6.0f);
+		draw_dashed_line(hl, hr, Color(c_dash, 0.65f), 2.4f, 2.6f, true, true);
+
+		draw_rect(Rect2(center - Vector2(4.4f, 5.0f), Vector2(8.8f, 10.0f)), Color(0.02f, 0.04f, 0.09f, 0.68f), true);
+
+		draw_line(vt, vb, c_glow, 8.4f);
+		draw_line(vt, vb, c_track, 6.0f);
+		draw_dashed_line(vt, vb, c_dash, 2.6f, 2.6f, true, true);
+		draw_line(center + Vector2(-4.0f, -5.5f), center + Vector2(-4.0f, 5.5f), Color(BRIDGE_GUARD_RAIL, 0.75f), 1.1f);
+		draw_line(center + Vector2(4.0f, -5.5f), center + Vector2(4.0f, 5.5f), Color(BRIDGE_GUARD_RAIL, 0.75f), 1.1f);
 		return;
 	}
 	if (preview_wire_type == WIRE_JUNCTION) {
-		draw_rect(Rect2(center - Vector2(7.0f, 7.0f), Vector2(14.0f, 14.0f)), c_out, true);
-		draw_rect(Rect2(center - Vector2(5.0f, 5.0f), Vector2(10.0f, 10.0f)), c_fill, true);
-		draw_chevron(center, Vector2(out_dir).angle(), 4.0f, Color(1.0f, 1.0f, 1.0f, 0.85f), 1.5f);
+		Vector2 end_pt = center + Vector2(out_dir) * 8.0f;
+		draw_line(center, end_pt, c_glow, 8.2f);
+		draw_dashed_line(center, end_pt, c_dash, 2.6f, 2.6f, true, true);
+		draw_circle(center, 6.2f, Color(BRASS_RING, 0.30f));
+		draw_circle(center, 5.4f, Color(BRASS_RING, 0.72f));
+		draw_circle(center, 3.6f, c_track);
+		draw_circle(center, 2.0f, Color(c_core, 0.85f));
+		Vector2 dv = Vector2(out_dir).normalized();
+		draw_chevron(center + dv * 6.0f, dv.angle(), 3.0f, c_arrow, 1.6f);
 		return;
 	}
 
@@ -1659,11 +1848,17 @@ void FastWireSystem::draw_wire_preview(Vector2i p, Vector2i in_dir, Vector2i out
 	Vector2 p1 = center;
 	Vector2 p2 = center + Vector2(out_dir) * 8.0f;
 	PackedVector2Array pts = get_bezier_points(p0, p1, p2, 6);
-	draw_multiline(pts, c_out, 7.5f);
-	draw_multiline(pts, c_fill, 4.0f);
+	draw_multiline(pts, c_glow, 8.4f);
+	draw_multiline(pts, c_track, 6.0f);
+	const Vector2 *raw = pts.ptr();
+	int64_t n = pts.size();
+	for (int64_t i = 0; i + 1 < n; i += 2) {
+		draw_dashed_line(raw[i], raw[i + 1], c_dash, 2.6f, 2.8f, true, true);
+	}
 	Vector2 tangent = p2 - p0;
 	float ang = (tangent.length_squared() > 0.001f) ? tangent.angle() : Vector2(out_dir).angle();
-	draw_chevron(center, ang, 3.8f, Color(1.0f, 1.0f, 1.0f, 0.85f), 1.5f);
+	draw_chevron(center, ang, 3.9f, Color(c_core, 0.40f), 3.0f);
+	draw_chevron(center, ang, 3.9f, c_arrow, 1.6f);
 }
 
 void FastWireSystem::_draw() {
@@ -1695,8 +1890,8 @@ void FastWireSystem::_draw() {
 		}
 	}
 
-	// Collect visible wire cells using spatial chunk index
-	std::vector<const WireCell *> visible_cells;
+	// Collect visible wire cells using spatial chunk index (reusing scratch buffers)
+	scratch_visible_cells.clear();
 	if (has_view_rect && !wire_grid.empty()) {
 		int min_tx = static_cast<int>(std::floor(view_rect.position.x / TILE_PX));
 		int min_ty = static_cast<int>(std::floor(view_rect.position.y / TILE_PX));
@@ -1720,7 +1915,7 @@ void FastWireSystem::_draw() {
 						if (t.x >= min_tx && t.x <= max_tx && t.y >= min_ty && t.y <= max_ty) {
 							auto wit = wire_grid.find(t);
 							if (wit != wire_grid.end()) {
-								visible_cells.push_back(&wit->second);
+								scratch_visible_cells.push_back(&wit->second);
 							}
 						}
 					}
@@ -1730,41 +1925,43 @@ void FastWireSystem::_draw() {
 			for (const auto &kv : wire_grid) {
 				const Vector2i &t = kv.first;
 				if (t.x >= min_tx && t.x <= max_tx && t.y >= min_ty && t.y <= max_ty) {
-					visible_cells.push_back(&kv.second);
+					scratch_visible_cells.push_back(&kv.second);
 				}
 			}
 		}
 	} else {
-		visible_cells.reserve(wire_grid.size());
+		scratch_visible_cells.reserve(wire_grid.size());
 		for (const auto &kv : wire_grid) {
-			visible_cells.push_back(&kv.second);
+			scratch_visible_cells.push_back(&kv.second);
 		}
 	}
 
-	// Pass 1: Batch CLASSIC wire conduits per tier (outline + fill)
-	PackedVector2Array classic_batches[3];
-	std::vector<const WireCell *> junctions;
-	std::vector<const WireCell *> crossings;
-	std::vector<const WireCell *> cells_with_items;
+	// Pass 1: Partition visible cells by kind and tier (zero-allocation reuse)
+	for (int ti = 0; ti < 3; ti++) {
+		scratch_classic_cells[ti].clear();
+	}
+	scratch_junctions.clear();
+	scratch_crossings.clear();
+	scratch_cells_with_items.clear();
 
-	for (const WireCell *cell : visible_cells) {
+	for (const WireCell *cell : scratch_visible_cells) {
 		if (cell->has_any_item()) {
-			cells_with_items.push_back(cell);
+			scratch_cells_with_items.push_back(cell);
 		}
 		if (cell->type == WIRE_CLASSIC) {
 			if (!debug_mode) {
 				int tier_idx = std::clamp(static_cast<int>(cell->tier) - 1, 0, 2);
-				classic_batches[tier_idx].append_array(cell->cache_pts);
+				scratch_classic_cells[tier_idx].push_back(cell);
 			}
 		} else if (cell->type == WIRE_JUNCTION) {
-			junctions.push_back(cell);
+			scratch_junctions.push_back(cell);
 		} else if (cell->type == WIRE_CROSSING) {
-			crossings.push_back(cell);
+			scratch_crossings.push_back(cell);
 		}
 	}
 
 	if (debug_mode) {
-		for (const WireCell *cell : visible_cells) {
+		for (const WireCell *cell : scratch_visible_cells) {
 			Vector2 center = wire_tile_to_pos(cell->tile);
 			Color c = tier_fill_color(cell->tier);
 			draw_rect(Rect2(center - Vector2(4.0f, 4.0f), Vector2(8.0f, 8.0f)), c, true);
@@ -1773,93 +1970,222 @@ void FastWireSystem::_draw() {
 			}
 		}
 	} else {
-		// Batched outlines then fills for CLASSIC wires (at most 6 draw calls total!)
+		// Pack classic conduit geometry per tier in one linear pass (exact sizing, zero quadratic growth)
 		for (int ti = 0; ti < 3; ti++) {
-			if (classic_batches[ti].is_empty()) {
+			int64_t total_pts = 0;
+			for (const WireCell *cell : scratch_classic_cells[ti]) {
+				total_pts += cell->cache_pts.size();
+			}
+			if (total_pts == 0) {
+				if (!scratch_classic_batches[ti].is_empty()) {
+					scratch_classic_batches[ti].resize(0);
+				}
 				continue;
 			}
-			uint8_t tier = static_cast<uint8_t>(ti + 1);
-			draw_multiline(classic_batches[ti], tier_outline_color(tier), 7.5f);
-		}
-		for (int ti = 0; ti < 3; ti++) {
-			if (classic_batches[ti].is_empty()) {
-				continue;
+			scratch_classic_batches[ti].resize(total_pts);
+			Vector2 *dst = scratch_classic_batches[ti].ptrw();
+			int64_t offset = 0;
+			for (const WireCell *cell : scratch_classic_cells[ti]) {
+				int64_t n = cell->cache_pts.size();
+				if (n > 0) {
+					const Vector2 *src = cell->cache_pts.ptr();
+					std::copy(src, src + n, dst + offset);
+					offset += n;
+				}
 			}
-			uint8_t tier = static_cast<uint8_t>(ti + 1);
-			draw_multiline(classic_batches[ti], tier_fill_color(tier), 4.0f);
 		}
 
-		// Animated directional chevrons on CLASSIC wires (skip at very far zoom for perf)
+		// Layer 1a: Subtle architectural rail edge (#24344F) across all tiers so transitions fuse cleanly
+		for (int ti = 0; ti < 3; ti++) {
+			if (!scratch_classic_batches[ti].is_empty()) {
+				draw_multiline(scratch_classic_batches[ti], CONDUIT_RAIL_EDGE, 8.8f);
+			}
+		}
+		// Layer 1b: Recessed conduit track (#121C2E)
+		for (int ti = 0; ti < 3; ti++) {
+			if (!scratch_classic_batches[ti].is_empty()) {
+				draw_multiline(scratch_classic_batches[ti], CONDUIT_TRACK_BG, 6.8f);
+			}
+		}
+		// Layer 1c-e: Soft luminous inner aura, crisp tier core, and fine specular filament
+		for (int ti = 0; ti < 3; ti++) {
+			if (scratch_classic_batches[ti].is_empty()) {
+				continue;
+			}
+			uint8_t tier = static_cast<uint8_t>(ti + 1);
+			Color core = tier_fill_color(tier);
+			draw_multiline(scratch_classic_batches[ti], Color(core, 0.24f), 4.6f);
+			draw_multiline(scratch_classic_batches[ti], Color(core, 0.94f), 2.4f);
+			if (zoom >= 0.55f) {
+				draw_multiline(scratch_classic_batches[ti], Color(tier_pulse_color(tier), 0.26f), 1.0f);
+			}
+		}
+
+		// Layer 1f: Smooth, tile-continuous traveling directional chevron pulses (batched per tier)
 		if (zoom >= 0.35f) {
-			for (const WireCell *cell : visible_cells) {
-				if (cell->type != WIRE_CLASSIC) {
+			static constexpr double TIER_WAVE_SPEED[3] = { 1.25, 2.15, 3.30 };
+			constexpr float HALF_LEN = 2.75f;
+			for (int ti = 0; ti < 3; ti++) {
+				const auto &tier_cells = scratch_classic_cells[ti];
+				if (tier_cells.empty()) {
 					continue;
 				}
-				double spd = tier_speed_tps(cell->tier);
-				double frac = std::fmod(anim_time * spd * 0.45 + static_cast<double>(cell->tile.x * 0.17 + cell->tile.y * 0.23), 1.0);
+				double frac = std::fmod(anim_time * TIER_WAVE_SPEED[ti], 1.0);
 				if (frac < 0.0) {
 					frac += 1.0;
 				}
 				float t = static_cast<float>(frac);
-				Vector2 q0 = cell->cache_p0.lerp(cell->cache_p1, t);
-				Vector2 q1 = cell->cache_p1.lerp(cell->cache_p2, t);
-				Vector2 pos = q0.lerp(q1, t);
-				Vector2 deriv = (q1 - q0);
-				float ang = (deriv.length_squared() > 0.0001f) ? deriv.angle() : cell->cache_arrow_angle;
-				Color pulse = tier_pulse_color(cell->tier);
-				pulse.a = 0.85f * std::sin(t * static_cast<float>(PI_VAL));
-				if (pulse.a > 0.05f) {
-					draw_chevron(pos, ang, 3.2f, pulse, 1.4f);
+				int64_t needed = static_cast<int64_t>(tier_cells.size()) * 4;
+				scratch_chevron_batches[ti].resize(needed);
+				Vector2 *dst = scratch_chevron_batches[ti].ptrw();
+				int64_t idx = 0;
+				for (const WireCell *cell : tier_cells) {
+					Vector2 q0 = cell->cache_p0.lerp(cell->cache_p1, t);
+					Vector2 q1 = cell->cache_p1.lerp(cell->cache_p2, t);
+					Vector2 pos = q0.lerp(q1, t);
+					Vector2 deriv = q1 - q0;
+					Vector2 fwd = (deriv.length_squared() > 1e-6f)
+							? deriv.normalized()
+							: Vector2(std::cos(cell->cache_arrow_angle), std::sin(cell->cache_arrow_angle));
+					Vector2 right(-fwd.y, fwd.x);
+					Vector2 tip = pos + fwd * (HALF_LEN * 0.65f);
+					Vector2 wing_a = pos - fwd * (HALF_LEN * 0.55f) + right * (HALF_LEN * 0.80f);
+					Vector2 wing_b = pos - fwd * (HALF_LEN * 0.55f) - right * (HALF_LEN * 0.80f);
+					dst[idx++] = wing_a;
+					dst[idx++] = tip;
+					dst[idx++] = tip;
+					dst[idx++] = wing_b;
+				}
+				uint8_t tier = static_cast<uint8_t>(ti + 1);
+				draw_multiline(scratch_chevron_batches[ti], Color(tier_fill_color(tier), 0.34f), 2.6f, true);
+				draw_multiline(scratch_chevron_batches[ti], Color(tier_pulse_color(tier), 0.88f), 1.35f, true);
+			}
+		}
+
+		// JUNCTION hubs: circular brass-ringed hub node with clear directional exit chevrons
+		for (const WireCell *cell : scratch_junctions) {
+			Vector2 center = wire_tile_to_pos(cell->tile);
+			Color fill_c = tier_fill_color(cell->tier);
+			Color pulse_c = tier_pulse_color(cell->tier);
+			Color aura_c(fill_c, 0.24f);
+
+			// Fuse incoming adjacent wires cleanly into the brass hub
+			for (const Vector2i &d : WIRE_DIRS) {
+				Vector2i nb_tile = cell->tile - d;
+				auto nit = wire_grid.find(nb_tile);
+				if (nit == wire_grid.end()) {
+					continue;
+				}
+				const WireCell &nw = nit->second;
+				bool feeds_in = false;
+				if (nw.type == WIRE_CLASSIC) {
+					feeds_in = (nw.dir == d);
+				} else if (nw.type == WIRE_CROSSING) {
+					feeds_in = is_orthogonal_dir(d);
+				} else if (nw.type == WIRE_JUNCTION) {
+					for (const Vector2i &nd : nw.dirs) {
+						if (nd == d) {
+							feeds_in = true;
+							break;
+						}
+					}
+				}
+				if (feeds_in) {
+					Vector2 in_pt = center - Vector2(d) * 8.0f;
+					draw_line(in_pt, center, CONDUIT_RAIL_EDGE, 8.8f);
+					draw_line(in_pt, center, CONDUIT_TRACK_BG, 6.8f);
+					draw_line(in_pt, center, aura_c, 4.6f);
+					draw_line(in_pt, center, fill_c, 2.4f);
+				}
+			}
+
+			// Outgoing conduit arms for EVERY outgoing direction
+			for (const Vector2i &d : cell->dirs) {
+				Vector2 end_pt = center + Vector2(d) * 8.0f;
+				draw_line(center, end_pt, CONDUIT_RAIL_EDGE, 8.8f);
+				draw_line(center, end_pt, CONDUIT_TRACK_BG, 6.8f);
+				draw_line(center, end_pt, aura_c, 4.6f);
+				draw_line(center, end_pt, fill_c, 2.4f);
+			}
+
+			// Circular brass-ringed hub node
+			draw_circle(center + Vector2(0.7f, 1.0f), 6.2f, Color(0.0f, 0.0f, 0.0f, 0.38f));
+			draw_circle(center, 6.1f, BRASS_OUTER_RIM);
+			draw_circle(center, 5.2f, BRASS_RING);
+			if (zoom >= 0.50f) {
+				draw_arc(center, 4.9f, -2.5f, -0.6f, 8, BRASS_HIGHLIGHT, 1.0f, true);
+			}
+			draw_circle(center, 3.6f, CONDUIT_TRACK_BG);
+			draw_circle(center, 2.7f, Color(fill_c, 0.38f));
+			draw_circle(center, 1.8f, fill_c);
+			draw_circle(center, 0.85f, pulse_c);
+
+			// Clear directional exit chevron for EVERY outgoing dir in cell->dirs
+			if (zoom >= 0.30f) {
+				for (const Vector2i &d : cell->dirs) {
+					Vector2 dv = Vector2(d).normalized();
+					Vector2 chev_pos = center + dv * 6.3f;
+					float ang = dv.angle();
+					draw_chevron(chev_pos, ang, 2.6f, Color(0.04f, 0.07f, 0.12f, 0.80f), 2.5f);
+					draw_chevron(chev_pos, ang, 2.6f, pulse_c, 1.4f);
 				}
 			}
 		}
 
-		// JUNCTION hubs
-		for (const WireCell *cell : junctions) {
+		// CROSSING dual-bridge bars (horizontal underpass + dark underpass shadow + elevated vertical bridge)
+		for (const WireCell *cell : scratch_crossings) {
 			Vector2 center = wire_tile_to_pos(cell->tile);
-			Color out_c = tier_outline_color(cell->tier);
 			Color fill_c = tier_fill_color(cell->tier);
 			Color pulse_c = tier_pulse_color(cell->tier);
+			Color lower_core = fill_c.darkened(0.28f);
+			Color upper_core = fill_c.lightened(0.08f);
 
-			// Draw stub arms toward each exit direction
-			for (const Vector2i &d : cell->dirs) {
-				Vector2 end_pt = center + Vector2(d) * 8.0f;
-				draw_line(center, end_pt, out_c, 7.5f);
-				draw_line(center, end_pt, fill_c, 4.0f);
+			// 1. Horizontal X-lane (underpass)
+			Vector2 hl = center + Vector2(-8.0f, 0.0f);
+			Vector2 hr = center + Vector2(8.0f, 0.0f);
+			draw_line(hl, hr, CONDUIT_RAIL_EDGE, 8.8f);
+			draw_line(hl, hr, CONDUIT_TRACK_BG, 6.8f);
+			draw_line(hl, hr, Color(lower_core, 0.22f), 4.4f);
+			draw_line(hl, hr, lower_core, 2.4f);
+
+			if (zoom >= 0.45f) {
+				Color under_tick(pulse_c, 0.42f);
+				draw_line(center + Vector2(-6.8f, 0.0f), center + Vector2(-5.4f, 0.0f), under_tick, 1.2f);
+				draw_line(center + Vector2(5.4f, 0.0f), center + Vector2(6.8f, 0.0f), under_tick, 1.2f);
 			}
-			draw_rect(Rect2(center - Vector2(6.5f, 6.5f), Vector2(13.0f, 13.0f)), out_c, true);
-			draw_rect(Rect2(center - Vector2(4.5f, 4.5f), Vector2(9.0f, 9.0f)), fill_c, true);
-			draw_rect(Rect2(center - Vector2(2.0f, 2.0f), Vector2(4.0f, 4.0f)), pulse_c, true);
-		}
 
-		// CROSSING dual-bridge bars (horizontal under, vertical bridge over)
-		for (const WireCell *cell : crossings) {
-			Vector2 center = wire_tile_to_pos(cell->tile);
-			Color out_c = tier_outline_color(cell->tier);
-			Color fill_c = tier_fill_color(cell->tier);
-			Color bridge_rail = Color(0.85f, 0.90f, 0.96f, 0.90f);
+			// 2. Subtle dark underpass shadow separating horizontal & vertical lanes
+			draw_rect(Rect2(center - Vector2(6.2f, 5.0f), Vector2(12.4f, 10.0f)), Color(0.01f, 0.02f, 0.06f, 0.48f), true);
+			draw_rect(Rect2(center - Vector2(4.9f, 5.4f), Vector2(9.8f, 10.8f)), UNDERPASS_SHADOW, true);
 
-			// Horizontal X-lane (under)
-			draw_line(center + Vector2(-8.0f, 0.0f), center + Vector2(8.0f, 0.0f), out_c, 7.5f);
-			draw_line(center + Vector2(-8.0f, 0.0f), center + Vector2(8.0f, 0.0f), fill_c.darkened(0.22f), 4.0f);
+			// 3. Vertical Y-lane (elevated overpass bridge)
+			Vector2 vt = center + Vector2(0.0f, -8.0f);
+			Vector2 vb = center + Vector2(0.0f, 8.0f);
+			draw_line(vt, vb, BRIDGE_DECK_RAIL, 9.0f);
+			draw_line(vt, vb, CONDUIT_TRACK_BG, 6.8f);
+			draw_line(vt, vb, Color(upper_core, 0.28f), 4.6f);
+			draw_line(vt, vb, upper_core, 2.6f);
+			if (zoom >= 0.55f) {
+				draw_line(vt, vb, Color(pulse_c, 0.30f), 1.0f);
+			}
 
-			// Dark bridge separation gap in center
-			draw_rect(Rect2(center - Vector2(4.5f, 5.5f), Vector2(9.0f, 11.0f)), out_c, true);
-
-			// Vertical Y-lane (over bridge)
-			draw_line(center + Vector2(0.0f, -8.0f), center + Vector2(0.0f, 8.0f), out_c, 7.5f);
-			draw_line(center + Vector2(0.0f, -8.0f), center + Vector2(0.0f, 8.0f), fill_c, 4.0f);
-
-			// Metallic bridge guard rails on left/right of vertical overpass
-			if (zoom >= 0.4f) {
-				draw_line(center + Vector2(-3.5f, -4.5f), center + Vector2(-3.5f, 4.5f), bridge_rail, 1.2f);
-				draw_line(center + Vector2(3.5f, -4.5f), center + Vector2(3.5f, 4.5f), bridge_rail, 1.2f);
+			// 4. Elevated bridge guard rails & corner rivets
+			if (zoom >= 0.35f) {
+				draw_line(center + Vector2(-4.2f, -6.2f), center + Vector2(-4.2f, 6.2f), BRIDGE_GUARD_RAIL, 1.3f);
+				draw_line(center + Vector2(4.2f, -6.2f), center + Vector2(4.2f, 6.2f), BRIDGE_GUARD_RAIL, 1.3f);
+				if (zoom >= 0.65f) {
+					Color bolt(0.84f, 0.90f, 0.98f, 0.90f);
+					draw_circle(center + Vector2(-4.2f, -5.6f), 0.75f, bolt);
+					draw_circle(center + Vector2(4.2f, -5.6f), 0.75f, bolt);
+					draw_circle(center + Vector2(-4.2f, 5.6f), 0.75f, bolt);
+					draw_circle(center + Vector2(4.2f, 5.6f), 0.75f, bolt);
+				}
 			}
 		}
 	}
 
-	// Pass 2: Draw all visible math items (zero Node2Ds, batched with zoom LOD)
-	for (const WireCell *cell : cells_with_items) {
+	// Pass 2: Draw all visible math items (zero Node2Ds, batched with 3-tier zoom LOD)
+	for (const WireCell *cell : scratch_cells_with_items) {
 		Vector2 center = wire_tile_to_pos(cell->tile);
 		if (cell->type == WIRE_CLASSIC && cell->has_item) {
 			float frac = std::clamp(cell->item.progress, 0.0f, 1.0f);
@@ -1895,7 +2221,7 @@ void FastWireSystem::_draw() {
 	// Pass 3: Hover highlight & Wire placement preview
 	if (has_hover_tile && wire_grid.find(hover_tile) != wire_grid.end()) {
 		Vector2 hc = wire_tile_to_pos(hover_tile);
-		draw_rect(Rect2(hc - Vector2(8.0f, 8.0f), Vector2(16.0f, 16.0f)), Color(1.0f, 1.0f, 1.0f, 0.55f), false, 1.2f);
+		draw_rect(Rect2(hc - Vector2(8.0f, 8.0f), Vector2(16.0f, 16.0f)), Color(0.65f, 0.92f, 1.0f, 0.60f), false, 1.2f);
 	}
 
 	int safe_dir_idx = ((current_wire_dir_index % 8) + 8) % 8;

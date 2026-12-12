@@ -63,7 +63,7 @@ static func build_default_catalog() -> Array[BuildingDefinition]:
 	var INP := PortDef.Role.INPUT
 	var OUT := PortDef.Role.OUTPUT
 
-	# 1. Core Hub (4x4, 8 input ports around perimeter, not rotatable)
+	# 1. Origin Nexus (4x4, 8 input ports around perimeter, not rotatable)
 	var core_ports: Array[PortDef] = [
 		PortDef.make(&"in_n1", INP, Vector2i(1, 0), Vector2i.UP, "", 16),
 		PortDef.make(&"in_n2", INP, Vector2i(2, 0), Vector2i.UP, "", 16),
@@ -75,48 +75,48 @@ static func build_default_catalog() -> Array[BuildingDefinition]:
 		PortDef.make(&"in_e2", INP, Vector2i(3, 2), Vector2i.RIGHT, "", 16),
 	]
 	catalog.append(_make_def(
-		&"core", "Core Hub", "Utility",
-		"Central delivery hub. Converts delivered numbers into contracts, research, and credits.",
+		&"core", "Origin Nexus", "Utility",
+		"The Cartesian heart of your atelier. Proves Theorems, fulfills Commissions, and values arriving numbers.",
 		Vector2i(4, 4), false, core_ports, 0.0, 0.0, 1, &"", &"core",
-		{}, "res://asset/core.png"
+		{}, ""
 	))
 
-	# 2. Digit Source / Constant Mine
+	# 2. Axiom Well
 	catalog.append(_make_def(
-		&"mine_1", "Digit Extractor", "Sources",
-		"Extracts a steady stream of a configurable constant digit.",
+		&"mine_1", "Axiom Well", "Sources",
+		"Draws an endless stream of a fundamental constant directly from the number line.",
 		Vector2i(2, 2), true, [
 			PortDef.make(&"out", OUT, Vector2i(1, 0), Vector2i.RIGHT, "", 4),
 		], 10.0, 1.0, 10, &"", &"source",
-		{"mode": "constant", "constant_value": 1}, "res://asset/miner32.png"
+		{"mode": "constant", "constant_value": 1}, ""
 	))
 
-	# 3. Sequence Generator
+	# 3. Series Loom
 	catalog.append(_make_def(
-		&"seq_generator", "Sequence Generator", "Sources",
-		"Generates mathematical sequences: Naturals, Evens, Primes, or Fibonacci.",
+		&"seq_generator", "Series Loom", "Sources",
+		"Weaves infinite sequences: Naturals (ℕ), Evens (2n), Primes (ℙ), or Fibonacci (Fₙ).",
 		Vector2i(2, 2), true, [
 			PortDef.make(&"out", OUT, Vector2i(1, 0), Vector2i.RIGHT, "", 4),
 		], 60.0, 3.0, 12, &"t3_sequences", &"source",
 		{"mode": "sequence", "sequence_type": "naturals"}
 	))
 
-	# 4. Adder
+	# 4. Sum Foundry
 	catalog.append(_make_def(
-		&"adder", "Adder", "Operators",
-		"Adds two incoming numbers: A + B.",
+		&"adder", "Sum Foundry", "Operators",
+		"Fuses two operands into their exact sum: a + b.",
 		Vector2i(2, 2), true, [
 			PortDef.make(&"in_a", INP, Vector2i(0, 0), Vector2i.LEFT, "A", 4),
 			PortDef.make(&"in_b", INP, Vector2i(0, 1), Vector2i.LEFT, "B", 4),
 			PortDef.make(&"out", OUT, Vector2i(1, 0), Vector2i.RIGHT, "", 4),
 		], 20.0, 1.5, 8, &"", &"operator",
-		{"op": "ADD"}, "res://asset/adder.png"
+		{"op": "ADD"}, ""
 	))
 
-	# 5. Subtractor
+	# 5. Difference Mill
 	catalog.append(_make_def(
-		&"subtractor", "Subtractor", "Operators",
-		"Subtracts B from A: A - B.",
+		&"subtractor", "Difference Mill", "Operators",
+		"Measures the signed displacement between inputs: a − b.",
 		Vector2i(2, 2), true, [
 			PortDef.make(&"in_a", INP, Vector2i(0, 0), Vector2i.LEFT, "A", 4),
 			PortDef.make(&"in_b", INP, Vector2i(0, 1), Vector2i.LEFT, "B", 4),
@@ -125,10 +125,10 @@ static func build_default_catalog() -> Array[BuildingDefinition]:
 		{"op": "SUB"}
 	))
 
-	# 6. Negator
+	# 6. Sign Inverter
 	catalog.append(_make_def(
-		&"negator", "Negator", "Operators",
-		"Negates the incoming number: -A.",
+		&"negator", "Sign Inverter", "Operators",
+		"Reflects each incoming value across zero: −a.",
 		Vector2i(2, 2), true, [
 			PortDef.make(&"in_a", INP, Vector2i(0, 0), Vector2i.LEFT, "A", 4),
 			PortDef.make(&"out", OUT, Vector2i(1, 0), Vector2i.RIGHT, "", 4),
@@ -136,10 +136,10 @@ static func build_default_catalog() -> Array[BuildingDefinition]:
 		{"op": "NEG"}
 	))
 
-	# 7. Multiplier
+	# 7. Product Forge
 	catalog.append(_make_def(
-		&"multiplier", "Multiplier", "Operators",
-		"Multiplies two incoming numbers: A * B.",
+		&"multiplier", "Product Forge", "Operators",
+		"Scales quantity A by factor B with exact precision: a × b.",
 		Vector2i(2, 2), true, [
 			PortDef.make(&"in_a", INP, Vector2i(0, 0), Vector2i.LEFT, "A", 4),
 			PortDef.make(&"in_b", INP, Vector2i(0, 1), Vector2i.LEFT, "B", 4),
@@ -148,10 +148,10 @@ static func build_default_catalog() -> Array[BuildingDefinition]:
 		{"op": "MUL"}
 	))
 
-	# 8. Divider (Exact Rational or Euclidean DivMod Q + R)
+	# 8. Quotient Press (Exact Rational or Euclidean DivMod Q + R)
 	catalog.append(_make_def(
-		&"divider", "Divider", "Operators",
-		"Divides A by B. Supports exact rational A/B on Q or Euclidean quotient Q and remainder R.",
+		&"divider", "Quotient Press", "Operators",
+		"Divides A by B into exact rationals (a/b) or Euclidean Quotient Q & Remainder R.",
 		Vector2i(2, 2), true, [
 			PortDef.make(&"in_a", INP, Vector2i(0, 0), Vector2i.LEFT, "A", 4),
 			PortDef.make(&"in_b", INP, Vector2i(0, 1), Vector2i.LEFT, "B", 4),
@@ -161,10 +161,10 @@ static func build_default_catalog() -> Array[BuildingDefinition]:
 		{"op": "DIV", "div_mode": "rational"}
 	))
 
-	# 9. Modulo
+	# 9. Congruence Gate
 	catalog.append(_make_def(
-		&"modulo", "Modulo", "Operators",
-		"Computes remainder A mod B.",
+		&"modulo", "Congruence Gate", "Operators",
+		"Extracts the cyclic residue of A modulo B.",
 		Vector2i(2, 2), true, [
 			PortDef.make(&"in_a", INP, Vector2i(0, 0), Vector2i.LEFT, "A", 4),
 			PortDef.make(&"in_b", INP, Vector2i(0, 1), Vector2i.LEFT, "B", 4),
@@ -173,10 +173,10 @@ static func build_default_catalog() -> Array[BuildingDefinition]:
 		{"op": "MOD"}
 	))
 
-	# 10. Power Operator
+	# 10. Power Spire
 	catalog.append(_make_def(
-		&"power_op", "Exponentiator", "Operators",
-		"Raises A to the power of B: A ^ B.",
+		&"power_op", "Power Spire", "Operators",
+		"Elevates base A along an exponential curve: aᵇ.",
 		Vector2i(2, 2), true, [
 			PortDef.make(&"in_a", INP, Vector2i(0, 0), Vector2i.LEFT, "A", 4),
 			PortDef.make(&"in_b", INP, Vector2i(0, 1), Vector2i.LEFT, "B", 4),
@@ -185,10 +185,10 @@ static func build_default_catalog() -> Array[BuildingDefinition]:
 		{"op": "POW"}
 	))
 
-	# 11. Square Root Operator
+	# 11. Radical Extractor
 	catalog.append(_make_def(
-		&"root_op", "Root Extractor", "Operators",
-		"Computes square root: sqrt(A). Exact for perfect squares.",
+		&"root_op", "Radical Extractor", "Operators",
+		"Extracts the principal square root √a — exact for perfect squares.",
 		Vector2i(2, 2), true, [
 			PortDef.make(&"in_a", INP, Vector2i(0, 0), Vector2i.LEFT, "A", 4),
 			PortDef.make(&"out", OUT, Vector2i(1, 0), Vector2i.RIGHT, "", 4),
@@ -196,10 +196,10 @@ static func build_default_catalog() -> Array[BuildingDefinition]:
 		{"op": "SQRT"}
 	))
 
-	# 12. GCD Operator
+	# 12. Euclidean Sifter
 	catalog.append(_make_def(
-		&"gcd_op", "GCD Unit", "Operators",
-		"Computes greatest common divisor: gcd(A, B).",
+		&"gcd_op", "Euclidean Sifter", "Operators",
+		"Distills the greatest common divisor shared by A and B.",
 		Vector2i(2, 2), true, [
 			PortDef.make(&"in_a", INP, Vector2i(0, 0), Vector2i.LEFT, "A", 4),
 			PortDef.make(&"in_b", INP, Vector2i(0, 1), Vector2i.LEFT, "B", 4),
@@ -208,10 +208,10 @@ static func build_default_catalog() -> Array[BuildingDefinition]:
 		{"op": "GCD"}
 	))
 
-	# 13. Splitter
+	# 13. Bifurcator
 	catalog.append(_make_def(
-		&"splitter", "Splitter", "Routing",
-		"Splits an incoming stream across two outputs by round-robin or ratio.",
+		&"splitter", "Bifurcator", "Routing",
+		"Divides a numeric stream evenly or by custom ratio across two branches.",
 		Vector2i(2, 2), true, [
 			PortDef.make(&"in", INP, Vector2i(0, 0), Vector2i.LEFT, "", 4),
 			PortDef.make(&"out_1", OUT, Vector2i(1, 0), Vector2i.RIGHT, "1", 4),
@@ -220,10 +220,10 @@ static func build_default_catalog() -> Array[BuildingDefinition]:
 		{"route_mode": "SPLITTER", "ratio_a": 1, "ratio_b": 1}
 	))
 
-	# 14. Merger
+	# 14. Confluence Node
 	catalog.append(_make_def(
-		&"merger", "Merger", "Routing",
-		"Merges two input streams evenly into one output stream.",
+		&"merger", "Confluence Node", "Routing",
+		"Interleaves two independent numeric streams into one conduit.",
 		Vector2i(2, 2), true, [
 			PortDef.make(&"in_1", INP, Vector2i(0, 0), Vector2i.LEFT, "1", 4),
 			PortDef.make(&"in_2", INP, Vector2i(0, 1), Vector2i.LEFT, "2", 4),
@@ -232,10 +232,10 @@ static func build_default_catalog() -> Array[BuildingDefinition]:
 		{"route_mode": "MERGER"}
 	))
 
-	# 15. Filter / Comparator
+	# 15. Predicate Sieve
 	catalog.append(_make_def(
-		&"filter", "Filter", "Routing",
-		"Routes numbers matching predicate to T (True) and others to F (False).",
+		&"filter", "Predicate Sieve", "Routing",
+		"Routes values matching a mathematical predicate to ⊤ (True) and others to ⊥ (False).",
 		Vector2i(2, 2), true, [
 			PortDef.make(&"in", INP, Vector2i(0, 0), Vector2i.LEFT, "", 4),
 			PortDef.make(&"out_true", OUT, Vector2i(1, 0), Vector2i.RIGHT, "T", 4),
@@ -244,10 +244,10 @@ static func build_default_catalog() -> Array[BuildingDefinition]:
 		{"route_mode": "FILTER", "predicate": ">", "compare_value": "0"}
 	))
 
-	# 16. Buffer
+	# 16. Accumulator Vault
 	catalog.append(_make_def(
-		&"buffer", "Buffer Tank", "Routing",
-		"High-capacity 32-item FIFO buffer to smooth bursts and backpressure.",
+		&"buffer", "Accumulator Vault", "Routing",
+		"Holds up to 32 numbers to smooth bursts and synchronize formula lanes.",
 		Vector2i(2, 2), true, [
 			PortDef.make(&"in", INP, Vector2i(0, 0), Vector2i.LEFT, "", 32),
 			PortDef.make(&"out", OUT, Vector2i(1, 0), Vector2i.RIGHT, "", 32),
@@ -255,10 +255,10 @@ static func build_default_catalog() -> Array[BuildingDefinition]:
 		{"route_mode": "BUFFER"}
 	))
 
-	# 17. Duplicator
+	# 17. Identity Mirror
 	catalog.append(_make_def(
-		&"duplicator", "Quantum Duplicator", "Routing",
-		"Clones every incoming number to both outputs at high compute cost.",
+		&"duplicator", "Identity Mirror", "Routing",
+		"Clones each incoming value into two identical streams (high Logic Flux draw).",
 		Vector2i(2, 2), true, [
 			PortDef.make(&"in", INP, Vector2i(0, 0), Vector2i.LEFT, "", 4),
 			PortDef.make(&"out_1", OUT, Vector2i(1, 0), Vector2i.RIGHT, "1", 4),
@@ -267,10 +267,10 @@ static func build_default_catalog() -> Array[BuildingDefinition]:
 		{"route_mode": "DUPLICATOR"}
 	))
 
-	# 18. Formula Foundry Mk1 (3x3, inputs a/b, max complexity 6)
+	# 18. Algebraic Bench (3x3, inputs a/b, max complexity 6)
 	catalog.append(_make_def(
-		&"formula_mk1", "Formula Foundry Mk1", "Formulas",
-		"Programmable math processor (a, b; max complexity 6).",
+		&"formula_mk1", "Algebraic Bench", "Formulas",
+		"Tier I symbolic synthesizer for custom two-variable formulas f(a, b).",
 		Vector2i(3, 3), true, [
 			PortDef.make(&"in_a", INP, Vector2i(0, 0), Vector2i.LEFT, "A", 4),
 			PortDef.make(&"in_b", INP, Vector2i(0, 2), Vector2i.LEFT, "B", 4),
@@ -279,10 +279,10 @@ static func build_default_catalog() -> Array[BuildingDefinition]:
 		{"tier": 1, "max_vars": 2, "max_complexity": 6, "expression": "2 * a + b", "error_policy": "EMIT_ERROR"}
 	))
 
-	# 19. Formula Foundry Mk2 (4x4, inputs a/b/c, max complexity 14)
+	# 19. Calculus Foundry (4x4, inputs a/b/c, max complexity 14)
 	catalog.append(_make_def(
-		&"formula_mk2", "Formula Foundry Mk2", "Formulas",
-		"Advanced programmable processor (a, b, c; max complexity 14).",
+		&"formula_mk2", "Calculus Foundry", "Formulas",
+		"Tier II symbolic synthesizer adding roots, powers, rounding, and GCD over f(a, b, c).",
 		Vector2i(4, 4), true, [
 			PortDef.make(&"in_a", INP, Vector2i(0, 0), Vector2i.LEFT, "A", 4),
 			PortDef.make(&"in_b", INP, Vector2i(0, 1), Vector2i.LEFT, "B", 4),
@@ -292,10 +292,10 @@ static func build_default_catalog() -> Array[BuildingDefinition]:
 		{"tier": 2, "max_vars": 3, "max_complexity": 14, "expression": "a * b + c", "error_policy": "EMIT_ERROR"}
 	))
 
-	# 20. Formula Lab Mk3 (4x4, inputs a/b/c/d, max complexity 30)
+	# 20. Analytical Engine (4x4, inputs a/b/c/d, max complexity 30)
 	catalog.append(_make_def(
-		&"formula_mk3", "Formula Lab Mk3", "Formulas",
-		"Ultimate math synthesizer (a, b, c, d; max complexity 30).",
+		&"formula_mk3", "Analytical Engine", "Formulas",
+		"Master Tier III engine with trigonometry, logarithms, π, e, and conditionals over f(a..d).",
 		Vector2i(4, 4), true, [
 			PortDef.make(&"in_a", INP, Vector2i(0, 0), Vector2i.LEFT, "A", 4),
 			PortDef.make(&"in_b", INP, Vector2i(0, 1), Vector2i.LEFT, "B", 4),
@@ -306,23 +306,23 @@ static func build_default_catalog() -> Array[BuildingDefinition]:
 		{"tier": 3, "max_vars": 4, "max_complexity": 30, "expression": "(a + b) * (c + d)", "error_policy": "EMIT_ERROR"}
 	))
 
-	# 21. Compute Generator (3x3, +40 compute capacity)
+	# 21. Flux Resonator (3x3, +40 Logic Flux capacity)
 	catalog.append(_make_def(
-		&"compute_gen", "Compute Cluster", "Utility",
-		"Expands factory compute capacity by +40 CU.",
+		&"compute_gen", "Flux Resonator", "Utility",
+		"Harmonic lattice expanding workshop Logic Flux capacity by +40 Φ.",
 		Vector2i(3, 3), false, [], 150.0, -40.0, 20, &"t3_exchange", &"compute_gen",
 		{"compute_capacity": 40.0}
 	))
 
-	# 22. Defense Turret (4x4, optional Defense Mode)
+	# 22. Vector Sentinel (4x4, optional Defense Mode)
 	catalog.append(_make_def(
-		&"turret", "Math Turret", "Defense",
-		"Optional defense unit. Consumes numbers on A (Ammo) and B (Buffs) when Defense Mode is active.",
+		&"turret", "Vector Sentinel", "Defense",
+		"Projects high-velocity numeric impulses along target vectors.",
 		Vector2i(4, 4), true, [
 			PortDef.make(&"in_ammo", INP, Vector2i(0, 1), Vector2i.LEFT, "A", 8),
 			PortDef.make(&"in_buff", INP, Vector2i(0, 2), Vector2i.LEFT, "B", 8),
 		], 80.0, 3.0, 1, &"t4_defense", &"turret",
-		{"attack_range": 640.0}, "res://buildings/turret/turretBody.png"
+		{"attack_range": 640.0}, ""
 	))
 
 	return catalog

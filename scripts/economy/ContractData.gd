@@ -1,6 +1,6 @@
 class_name ContractData
 extends RefCounted
-## Represents an active, rate-sustained, predicate, or standing contract.
+## Represents an active quota, sustained-flux, predicate, or standing proof commission.
 
 const _TechNode := preload("res://scripts/research/TechNode.gd")
 
@@ -50,7 +50,7 @@ func get_progress_text() -> String:
 	if kind == "rate":
 		return "%.1f/%.1f/s (%.1f/%.0fs)" % [current_rate, target_rate, sustain_elapsed, sustain_seconds]
 	if kind == "standing":
-		return "$%.2f/ea (%d delivered)" % [per_item_credits, current_count]
+		return "◈ %.2f/ea (%d proved)" % [per_item_credits, current_count]
 	return "%d / %d" % [current_count, target_count]
 
 

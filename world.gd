@@ -38,6 +38,8 @@ var tech_modal: TechTreeModal
 var wire_tooltip: WireTooltip
 var _overlay_layer: CanvasLayer
 var _modal_layer: CanvasLayer
+var _drafting_floor: _DraftingFloor
+var _floating_popups: _FloatingPopups
 var _ghost_overlay: _PlacementGhost
 var _enemy_dummy: Node2D = null
 
@@ -68,7 +70,236 @@ var _last_nonzero_speed: float = 1.0
 var _autosave_timer: float = 0.0
 
 
+class _DraftingFloor extends Node2D:
+	const COLOR_OUTER_BG := Color(0.028, 0.043, 0.078, 1.0)
+	const COLOR_FLOOR_BG := Color(0.043, 0.067, 0.118, 1.0) # #0B111E
+	const COLOR_MINOR_GRID := Color(0.11, 0.17, 0.27, 0.45)
+	const COLOR_MAJOR_GRID := Color(0.16, 0.25, 0.39, 0.65)
+	const COLOR_TICK := Color(0.32, 0.46, 0.66, 0.58)
+	const COLOR_AXIS_GLOW := Color(0.957, 0.725, 0.259, 0.14)
+	const COLOR_AXIS_CORE := Color(0.957, 0.725, 0.259, 0.46)
+	const COLOR_AXIS_TEXT := Color(0.957, 0.725, 0.259, 0.62)
+	const COLOR_FRAME_OUTER := Color(0.243, 0.337, 0.494, 0.90) # #3E567E
+	const COLOR_FRAME_INNER := Color(0.957, 0.725, 0.259, 0.35)
+	const COLOR_FRAME_GOLD := Color(0.957, 0.725, 0.259, 0.85)
+
+	var bounds_rect: Rect2 = Rect2(-1616.0, -1232.0, 3600.0, 2400.0)
+	var camera_ref: Camera2D = null
+	var _last_cam_pos: Vector2 = Vector2(1e9, 1e9)
+	var _last_cam_zoom: Vector2 = Vector2.ZERO
+	var _last_vp_size: Vector2 = Vector2.ZERO
+
+	func set_bounds(rect: Rect2) -> void:
+		bounds_rect = rect
+		queue_redraw()
+
+	func sync_camera(cam: Camera2D) -> void:
+		camera_ref = cam
+		if cam == null:
+			return
+		var vp := get_viewport()
+		var vp_size := vp.get_visible_rect().size if vp != null else Vector2(1280.0, 720.0)
+		if cam.position.distance_squared_to(_last_cam_pos) > 0.25 or cam.zoom.distance_squared_to(_last_cam_zoom) > 0.0001 or vp_size != _last_vp_size:
+			_last_cam_pos = cam.position
+			_last_cam_zoom = cam.zoom
+			_last_vp_size = vp_size
+			queue_redraw()
+
+	func _draw() -> void:
+		var vp := get_viewport()
+		var vp_size := vp.get_visible_rect().size if vp != null else Vector2(1280.0, 720.0)
+		var zoom_x := 1.0
+		var cam_pos := Vector2.ZERO
+		if camera_ref != null:
+			zoom_x = maxf(0.1, camera_ref.zoom.x)
+			cam_pos = camera_ref.position
+
+		var half_view := (vp_size / zoom_x) * 0.5 + Vector2(256.0, 256.0)
+		var vis_rect := Rect2(cam_pos - half_view, half_view * 2.0)
+
+		# Deep Prussian-Indigo background covering viewport, brighter drafting plate inside bounds
+		draw_rect(vis_rect, COLOR_OUTER_BG, true)
+		var plate := vis_rect.intersection(bounds_rect)
+		if plate.size.x > 0.0 and plate.size.y > 0.0:
+			draw_rect(plate, COLOR_FLOOR_BG, true)
+
+		var min_x := maxf(bounds_rect.position.x, vis_rect.position.x)
+		var max_x := minf(bounds_rect.end.x, vis_rect.end.x)
+		var min_y := maxf(bounds_rect.position.y, vis_rect.position.y)
+		var max_y := minf(bounds_rect.end.y, vis_rect.end.y)
+
+		if max_x > min_x and max_y > min_y:
+			# Subtle 16px minor grid (smooth fade when zoomed far out)
+			var minor_alpha := clampf((zoom_x - 0.32) / 0.35, 0.0, 1.0)
+			if minor_alpha > 0.02:
+				var minor_col := Color(COLOR_MINOR_GRID.r, COLOR_MINOR_GRID.g, COLOR_MINOR_GRID.b, COLOR_MINOR_GRID.a * minor_alpha)
+				var sx := ceilf(min_x / float(TILE_SIZE)) * float(TILE_SIZE)
+				var x := sx
+				while x <= max_x:
+					if int(round(x)) % 128 != 0:
+						draw_line(Vector2(x, min_y), Vector2(x, max_y), minor_col, 1.0)
+					x += float(TILE_SIZE)
+				var sy := ceilf(min_y / float(TILE_SIZE)) * float(TILE_SIZE)
+				var y := sy
+				while y <= max_y:
+					if int(round(y)) % 128 != 0:
+						draw_line(Vector2(min_x, y), Vector2(max_x, y), minor_col, 1.0)
+					y += float(TILE_SIZE)
+
+			# Crisp 128px (8-tile) major drafting squares
+			var maj_step := 128.0
+			var mx0 := ceilf(min_x / maj_step) * maj_step
+			var my0 := ceilf(min_y / maj_step) * maj_step
+			var mx := mx0
+			while mx <= max_x:
+				if not is_zero_approx(mx):
+					draw_line(Vector2(mx, min_y), Vector2(mx, max_y), COLOR_MAJOR_GRID, 1.0)
+				mx += maj_step
+			var my := my0
+			while my <= max_y:
+				if not is_zero_approx(my):
+					draw_line(Vector2(min_x, my), Vector2(max_x, my), COLOR_MAJOR_GRID, 1.0)
+				my += maj_step
+
+			# Delicate '+' crosshair ticks at major intersections
+			if zoom_x >= 0.38:
+				var arm := 3.5
+				mx = mx0
+				while mx <= max_x:
+					my = my0
+					while my <= max_y:
+						draw_line(Vector2(mx - arm, my), Vector2(mx + arm, my), COLOR_TICK, 1.0)
+						draw_line(Vector2(mx, my - arm), Vector2(mx, my + arm), COLOR_TICK, 1.0)
+						my += maj_step
+					mx += maj_step
+
+			# Luminous faint golden Cartesian axes X (y=0) and Y (x=0)
+			if min_y <= 0.0 and max_y >= 0.0:
+				draw_line(Vector2(min_x, 0.0), Vector2(max_x, 0.0), COLOR_AXIS_GLOW, 4.0)
+				draw_line(Vector2(min_x, 0.0), Vector2(max_x, 0.0), COLOR_AXIS_CORE, 1.2)
+			if min_x <= 0.0 and max_x >= 0.0:
+				draw_line(Vector2(0.0, min_y), Vector2(0.0, max_y), COLOR_AXIS_GLOW, 4.0)
+				draw_line(Vector2(0.0, min_y), Vector2(0.0, max_y), COLOR_AXIS_CORE, 1.2)
+
+			# Coordinate ticks every 8 tiles (128px) & +X/+Y markers
+			var font := ThemeDB.fallback_font
+			if font != null and zoom_x >= 0.45:
+				var font_sz := 10
+				if min_y <= 24.0 and max_y >= -24.0:
+					mx = mx0
+					while mx <= max_x:
+						var tile_x := int(round(mx / float(TILE_SIZE)))
+						if tile_x != 0:
+							draw_line(Vector2(mx, -3.5), Vector2(mx, 3.5), COLOR_AXIS_CORE, 1.2)
+							var lbl := "+%d" % tile_x if tile_x > 0 else str(tile_x)
+							draw_string(font, Vector2(mx + 4.0, 12.0), lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, font_sz, COLOR_AXIS_TEXT)
+						mx += maj_step
+					# +X directional label near right edge of visible axis
+					var x_label_pos := minf(bounds_rect.end.x - 28.0, vis_rect.end.x - 40.0)
+					if x_label_pos > 96.0:
+						draw_string(font, Vector2(x_label_pos, -8.0), "+X", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, COLOR_FRAME_GOLD)
+
+				if min_x <= 28.0 and max_x >= -28.0:
+					my = my0
+					while my <= max_y:
+						var tile_y := int(round(my / float(TILE_SIZE)))
+						if tile_y != 0:
+							draw_line(Vector2(-3.5, my), Vector2(3.5, my), COLOR_AXIS_CORE, 1.2)
+							var lbl := "+%d" % tile_y if tile_y > 0 else str(tile_y)
+							draw_string(font, Vector2(6.0, my + 3.5), lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, font_sz, COLOR_AXIS_TEXT)
+						my += maj_step
+					var y_label_pos := minf(bounds_rect.end.y - 16.0, vis_rect.end.y - 36.0)
+					if y_label_pos > 96.0:
+						draw_string(font, Vector2(8.0, y_label_pos), "+Y", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, COLOR_FRAME_GOLD)
+
+		# Refined architectural blueprint frame around MapBounds
+		var outer := bounds_rect
+		var inner := bounds_rect.grow(-6.0)
+		draw_rect(outer, COLOR_FRAME_OUTER, false, 2.0)
+		draw_rect(inner, COLOR_FRAME_INNER, false, 1.0)
+		var b_len := 28.0
+		var corners := [
+			[outer.position, Vector2(1, 0), Vector2(0, 1)],
+			[Vector2(outer.end.x, outer.position.y), Vector2(-1, 0), Vector2(0, 1)],
+			[Vector2(outer.position.x, outer.end.y), Vector2(1, 0), Vector2(0, -1)],
+			[outer.end, Vector2(-1, 0), Vector2(0, -1)],
+		]
+		for c in corners:
+			var pt: Vector2 = c[0]
+			var dx_v: Vector2 = c[1]
+			var dy_v: Vector2 = c[2]
+			draw_line(pt, pt + dx_v * b_len, COLOR_FRAME_GOLD, 2.5)
+			draw_line(pt, pt + dy_v * b_len, COLOR_FRAME_GOLD, 2.5)
+
+
+class _FloatingPopups extends Node2D:
+	const MAX_POPUPS: int = 16
+	var _popups: Array[Dictionary] = []
+
+	func spawn(world_pos: Vector2, text: String, color: Color, duration: float = 1.45, font_size: int = 12) -> void:
+		if _popups.size() >= MAX_POPUPS:
+			_popups.remove_at(0)
+		var jitter_x := randf_range(-26.0, 26.0)
+		var jitter_y := randf_range(-12.0, 8.0)
+		_popups.append({
+			"pos": world_pos + Vector2(jitter_x, jitter_y),
+			"vel": Vector2(randf_range(-6.0, 6.0), -28.0),
+			"text": text,
+			"color": color,
+			"age": 0.0,
+			"duration": duration,
+			"font_size": font_size,
+		})
+		queue_redraw()
+
+	func step(delta: float) -> void:
+		if _popups.is_empty():
+			return
+		var i := _popups.size() - 1
+		while i >= 0:
+			var p: Dictionary = _popups[i]
+			p["age"] = float(p["age"]) + delta
+			if float(p["age"]) >= float(p["duration"]):
+				_popups.remove_at(i)
+			else:
+				var t := float(p["age"]) / float(p["duration"])
+				var drag := 1.0 - t * 0.55
+				var cur_pos: Vector2 = p["pos"]
+				var cur_vel: Vector2 = p["vel"]
+				p["pos"] = cur_pos + cur_vel * drag * delta
+			i -= 1
+		queue_redraw()
+
+	func _draw() -> void:
+		if _popups.is_empty():
+			return
+		var font := ThemeDB.fallback_font
+		if font == null:
+			return
+		for p in _popups:
+			var age: float = float(p["age"])
+			var dur: float = maxf(0.1, float(p["duration"]))
+			var t := clampf(age / dur, 0.0, 1.0)
+			var fade_in := clampf(t / 0.14, 0.0, 1.0)
+			var fade_out := clampf((1.0 - t) / 0.35, 0.0, 1.0)
+			var alpha := minf(fade_in, fade_out)
+			var pos: Vector2 = p["pos"]
+			var text: String = str(p["text"])
+			var col: Color = p["color"]
+			var fsz: int = int(p["font_size"])
+			var sz := font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, fsz)
+			var pill := Rect2(pos - Vector2(sz.x * 0.5 + 6.0, sz.y + 2.0), Vector2(sz.x + 12.0, sz.y + 6.0))
+			draw_rect(pill, Color(0.055, 0.086, 0.149, 0.78 * alpha), true)
+			draw_rect(pill, Color(col.r, col.g, col.b, 0.65 * alpha), false, 1.0)
+			var text_pos := Vector2(pos.x - sz.x * 0.5, pos.y - 1.0)
+			draw_string(font, text_pos + Vector2(1.0, 1.0), text, HORIZONTAL_ALIGNMENT_LEFT, -1, fsz, Color(0.0, 0.0, 0.0, 0.55 * alpha))
+			draw_string(font, text_pos, text, HORIZONTAL_ALIGNMENT_LEFT, -1, fsz, Color(col.r, col.g, col.b, alpha))
+
+
 class _PlacementGhost extends Node2D:
+	const COLOR_PORT_IN := Color(0.180, 0.769, 0.714, 0.96) # Teal #2EC4B6
+	const COLOR_PORT_OUT := Color(0.957, 0.725, 0.259, 0.96) # Gold #F4B942
+
 	var def: BuildingDefinition = null
 	var origin_tile: Vector2i = Vector2i.ZERO
 	var rot_steps: int = 0
@@ -76,11 +307,54 @@ class _PlacementGhost extends Node2D:
 	var delete_tile: Vector2i = Vector2i.ZERO
 	var show_delete_cursor: bool = false
 
+	func _draw_dashed_rect(rect: Rect2, col: Color, dash: float = 5.0, gap: float = 3.5, width: float = 1.2) -> void:
+		var corners := [
+			rect.position,
+			Vector2(rect.end.x, rect.position.y),
+			rect.end,
+			Vector2(rect.position.x, rect.end.y),
+		]
+		for edge_i in range(4):
+			var a: Vector2 = corners[edge_i]
+			var b: Vector2 = corners[(edge_i + 1) % 4]
+			var total := a.distance_to(b)
+			if total <= 0.1:
+				continue
+			var dir := (b - a) / total
+			var d := 0.0
+			while d < total:
+				var seg_end := minf(d + dash, total)
+				draw_line(a + dir * d, a + dir * seg_end, col, width, true)
+				d += dash + gap
+
+	func _draw_rounded_box(rect: Rect2, radius: float, fill: Color, border: Color, border_w: float) -> void:
+		var r := minf(radius, minf(rect.size.x, rect.size.y) * 0.25)
+		var pts := PackedVector2Array()
+		var segs := 4
+		var centers := [
+			Vector2(rect.end.x - r, rect.position.y + r),
+			Vector2(rect.end.x - r, rect.end.y - r),
+			Vector2(rect.position.x + r, rect.end.y - r),
+			Vector2(rect.position.x + r, rect.position.y + r),
+		]
+		var start_angles := [-PI * 0.5, 0.0, PI * 0.5, PI]
+		for c_i in range(4):
+			var c: Vector2 = centers[c_i]
+			var a0: float = start_angles[c_i]
+			for s in range(segs + 1):
+				var ang := a0 + (PI * 0.5) * (float(s) / float(segs))
+				pts.append(c + Vector2(cos(ang), sin(ang)) * r)
+		draw_colored_polygon(pts, fill)
+		pts.append(pts[0])
+		draw_polyline(pts, border, border_w, true)
+
 	func _draw() -> void:
 		if show_delete_cursor:
 			var r := Rect2(Vector2(delete_tile) * float(TILE_SIZE), Vector2(TILE_SIZE, TILE_SIZE))
-			draw_rect(r, Color(0.95, 0.25, 0.30, 0.30), true)
-			draw_rect(r, Color(0.98, 0.35, 0.40, 0.90), false, 1.8)
+			_draw_rounded_box(r, 3.0, Color(0.97, 0.44, 0.44, 0.24), Color(0.973, 0.443, 0.443, 0.92), 1.6)
+			_draw_dashed_rect(r.grow(2.0), Color(0.973, 0.443, 0.443, 0.65), 3.0, 2.5, 1.0)
+			draw_line(r.position + Vector2(4, 4), r.end - Vector2(4, 4), Color(0.973, 0.443, 0.443, 0.95), 1.6, true)
+			draw_line(Vector2(r.end.x - 4, r.position.y + 4), Vector2(r.position.x + 4, r.end.y - 4), Color(0.973, 0.443, 0.443, 0.95), 1.6, true)
 			return
 
 		if def == null:
@@ -88,27 +362,51 @@ class _PlacementGhost extends Node2D:
 
 		var fp := BuildingBase.get_rotated_footprint(def.footprint, rot_steps)
 		var rect := Rect2(Vector2(origin_tile) * float(TILE_SIZE), Vector2(fp) * float(TILE_SIZE))
-		var fill_col := Color(0.18, 0.88, 0.56, 0.28) if is_valid else Color(0.95, 0.26, 0.30, 0.32)
-		var border_col := Color(0.24, 0.95, 0.65, 0.92) if is_valid else Color(0.98, 0.32, 0.36, 0.95)
-		draw_rect(rect, fill_col, true)
-		draw_rect(rect, border_col, false, 2.0)
+		var fill_col := Color(0.18, 0.77, 0.71, 0.22) if is_valid else Color(0.97, 0.44, 0.44, 0.26)
+		var border_col := Color(0.30, 0.79, 0.94, 0.92) if is_valid else Color(0.973, 0.443, 0.443, 0.95)
+		var dash_col := Color(0.957, 0.725, 0.259, 0.55) if is_valid else Color(0.973, 0.443, 0.443, 0.65)
 
-		# Draw directional port indicators so rotation is crystal clear before placing
+		_draw_rounded_box(rect.grow(-1.0), 4.0, fill_col, border_col, 1.8)
+		_draw_dashed_rect(rect.grow(3.0), dash_col, 5.0, 3.5, 1.1)
+
+		# Subtle corner registration brackets
+		var arm := 6.0
+		var b_col := Color(0.957, 0.725, 0.259, 0.90) if is_valid else Color(0.973, 0.443, 0.443, 0.95)
+		draw_line(rect.position, rect.position + Vector2(arm, 0), b_col, 2.0)
+		draw_line(rect.position, rect.position + Vector2(0, arm), b_col, 2.0)
+		draw_line(Vector2(rect.end.x, rect.position.y), Vector2(rect.end.x - arm, rect.position.y), b_col, 2.0)
+		draw_line(Vector2(rect.end.x, rect.position.y), Vector2(rect.end.x, rect.position.y + arm), b_col, 2.0)
+		draw_line(Vector2(rect.position.x, rect.end.y), Vector2(rect.position.x + arm, rect.end.y), b_col, 2.0)
+		draw_line(Vector2(rect.position.x, rect.end.y), Vector2(rect.position.x, rect.end.y - arm), b_col, 2.0)
+		draw_line(rect.end, rect.end - Vector2(arm, 0), b_col, 2.0)
+		draw_line(rect.end, rect.end - Vector2(0, arm), b_col, 2.0)
+
+		# Draw crisp Teal (Input) / Gold (Output) directional port chevrons
+		var font := ThemeDB.fallback_font
 		for i in range(def.ports.size()):
 			var port := def.ports[i]
 			var local_t := BuildingBase.rotate_tile(port.local_tile, def.footprint, rot_steps)
 			var facing := BuildingBase.rotate_dir(port.facing, rot_steps)
 			var center := (Vector2(origin_tile + local_t) + Vector2(0.5, 0.5)) * float(TILE_SIZE)
-			var edge := center + Vector2(facing) * (float(TILE_SIZE) * 0.45)
+			var edge := center + Vector2(facing) * (float(TILE_SIZE) * 0.48)
 			var dir_v := Vector2(facing)
 			if port.role == PortDef.Role.INPUT:
 				dir_v = -dir_v
 			var perp := Vector2(-dir_v.y, dir_v.x)
-			var pcol := Color(0.22, 0.88, 0.96, 0.95) if port.role == PortDef.Role.INPUT else Color(0.98, 0.72, 0.22, 0.95)
-			var tip := edge + dir_v * 3.5
-			var base := edge - dir_v * 3.5
-			var tri := PackedVector2Array([tip, base + perp * 3.2, base - perp * 3.2])
+			var pcol := COLOR_PORT_IN if port.role == PortDef.Role.INPUT else COLOR_PORT_OUT
+
+			# Socket backing dot
+			draw_circle(edge, 4.4, Color(0.055, 0.086, 0.149, 0.90))
+			draw_arc(edge, 4.4, 0.0, TAU, 14, pcol, 1.2, true)
+			# Crisp directional chevron
+			var tip := edge + dir_v * 3.8
+			var base := edge - dir_v * 2.6
+			var tri := PackedVector2Array([tip, base + perp * 3.4, base - perp * 3.4])
 			draw_colored_polygon(tri, pcol)
+
+			if font != null and not port.label.is_empty():
+				var lbl_pos := center - Vector2(facing) * 2.0 + Vector2(-3.0, 3.5)
+				draw_string(font, lbl_pos, port.label, HORIZONTAL_ALIGNMENT_LEFT, -1, 9, pcol)
 
 
 func _ready() -> void:
@@ -154,6 +452,16 @@ func _init_subsystems() -> void:
 	building_system.set_managers(economy_manager, research_manager)
 	add_child(building_system)
 
+	_drafting_floor = _DraftingFloor.new()
+	_drafting_floor.name = "DraftingFloor"
+	_drafting_floor.z_index = -10
+	add_child(_drafting_floor)
+
+	_floating_popups = _FloatingPopups.new()
+	_floating_popups.name = "FloatingPopups"
+	_floating_popups.z_index = 95
+	add_child(_floating_popups)
+
 	_ghost_overlay = _PlacementGhost.new()
 	_ghost_overlay.name = "PlacementGhost"
 	_ghost_overlay.z_index = 90
@@ -182,6 +490,14 @@ func _setup_map_bounds() -> void:
 		camera.limit_top = int(grid_system.limit_top)
 		camera.limit_right = int(grid_system.limit_right)
 		camera.limit_bottom = int(grid_system.limit_bottom)
+
+	if _drafting_floor != null:
+		var b_rect := Rect2(
+			Vector2(grid_system.limit_left, grid_system.limit_top),
+			Vector2(grid_system.limit_right - grid_system.limit_left, grid_system.limit_bottom - grid_system.limit_top)
+		)
+		_drafting_floor.set_bounds(b_rect)
+		_drafting_floor.sync_camera(camera)
 
 
 func _init_ui() -> void:
@@ -235,7 +551,9 @@ func _init_ui() -> void:
 	var events := _get_events()
 	if events != null:
 		events.defense_mode_changed.connect(_on_defense_mode_changed)
-		events.tech_unlocked.connect(func(_tid): _sync_compute_budget())
+		events.tech_unlocked.connect(_on_world_tech_unlocked)
+		events.number_delivered_to_core.connect(_on_number_delivered_popup)
+		events.contract_completed.connect(_on_contract_completed_popup)
 
 
 func _init_session() -> void:
@@ -271,11 +589,11 @@ func _init_session() -> void:
 	set_game_speed(sim_clock.game_speed)
 
 	if loaded:
-		_post_toast("Loaded save '%s'" % load_slot, "success")
+		_post_toast("Restored atelier archive '%s'" % load_slot, "success")
 	elif game_mode == "sandbox":
-		_post_toast("Sandbox Mode: All Tech Unlocked & Free Building", "info")
+		_post_toast("Free Sandbox: All Theorems Unlocked & Free Construction", "info")
 	else:
-		_post_toast("Tycoon Mode: Place Extractors & Wire into the Core!", "info")
+		_post_toast("Atelier Active: Draw Axioms & Conduit into the Origin Nexus!", "info")
 
 
 func _ensure_core_placed() -> void:
@@ -307,8 +625,69 @@ func _on_defense_mode_changed(enabled: bool) -> void:
 	_sync_defense_dummy()
 
 
+var _popup_cooldown: float = 0.0
+
+
+func _get_nexus_popup_anchor() -> Vector2:
+	if building_system != null:
+		var core := building_system.get_core_building()
+		if core != null and is_instance_valid(core):
+			var fp := BuildingBase.get_rotated_footprint(core.definition.footprint, core.rotation_steps) if core.definition != null else Vector2i(4, 4)
+			return (Vector2(core.origin_tile) + Vector2(fp.x * 0.5, 0.0)) * float(TILE_SIZE) + Vector2(0.0, -8.0)
+	return Vector2(0.0, -36.0)
+
+
+func _on_number_delivered_popup(value) -> void:
+	if _floating_popups == null or value == null or not (value is MathValue):
+		return
+	var mv: MathValue = value as MathValue
+	var anchor := _get_nexus_popup_anchor()
+	if mv.is_error():
+		if _popup_cooldown <= 0.0:
+			_popup_cooldown = 0.4
+			_floating_popups.spawn(anchor, "∅ −◈2", Color(0.973, 0.443, 0.443), 1.35, 11)
+		return
+	if mv.is_int() and mv.is_prime():
+		if _popup_cooldown <= 0.15:
+			_popup_cooldown = 0.28
+			_floating_popups.spawn(anchor, "★ ℙ %s" % mv.canonical_key(), Color(0.957, 0.725, 0.259), 1.5, 12)
+		return
+	if mv.is_rational():
+		if _popup_cooldown <= 0.0:
+			_popup_cooldown = 0.35
+			_floating_popups.spawn(anchor, "ℚ %s" % mv.canonical_key(), Color(0.180, 0.769, 0.714), 1.4, 11)
+		return
+	if (mv.complexity >= 2 or absf(mv.to_float()) >= 10.0) and _popup_cooldown <= 0.0:
+		_popup_cooldown = 0.45
+		_floating_popups.spawn(anchor, "◈ %s" % mv.canonical_key(), Color(0.298, 0.788, 0.941), 1.35, 11)
+
+
+func _on_contract_completed_popup(_contract_id: String, reward: float) -> void:
+	if _floating_popups == null:
+		return
+	_floating_popups.spawn(_get_nexus_popup_anchor() + Vector2(0.0, -14.0), "✓ Commission +◈%.0f" % reward, Color(0.957, 0.725, 0.259), 2.0, 13)
+
+
+func _on_world_tech_unlocked(tech_id: StringName) -> void:
+	_sync_compute_budget()
+	if _floating_popups == null:
+		return
+	var title := String(tech_id)
+	if research_manager != null:
+		var tn := research_manager.get_tech(tech_id)
+		if tn != null:
+			title = tn.title
+	_floating_popups.spawn(_get_nexus_popup_anchor() + Vector2(0.0, -24.0), "★ Proved: %s" % title, Color(0.702, 0.533, 1.0), 2.3, 13)
+
+
 func _process(delta: float) -> void:
 	_update_camera(delta)
+	if _drafting_floor != null:
+		_drafting_floor.sync_camera(camera)
+	if _popup_cooldown > 0.0:
+		_popup_cooldown = maxf(0.0, _popup_cooldown - delta)
+	if _floating_popups != null:
+		_floating_popups.step(delta)
 	_step_simulation(delta)
 	_update_autosave(delta)
 	_update_hover_and_ghost()
@@ -563,7 +942,7 @@ func _unhandled_input(event: InputEvent) -> void:
 				if research_manager.is_building_unlocked(&"crossing") or research_manager.sandbox_unlocked:
 					_on_select_wire_tool("crossing", 1)
 				else:
-					_post_toast("Unlock 'Flow Logistics' in Tech Tree [T] for Crossings", "warning")
+					_post_toast("Prove 'Stream Topology' in the Codex [T] for Orthogonal Bridges", "warning")
 				return
 			KEY_DELETE:
 				_on_select_delete_tool()
@@ -708,7 +1087,7 @@ func _try_place_active_building(world_pos: Vector2) -> void:
 		_post_toast("Cannot place here: blocked or out of bounds", "warning")
 		return
 	if not economy_manager.can_afford(placing_def.build_cost_credits):
-		_post_toast("Need $%.0f Credits to build %s" % [placing_def.build_cost_credits, placing_def.display_name], "warning")
+		_post_toast("Need ◈ %.0f Proofs to construct %s" % [placing_def.build_cost_credits, placing_def.display_name], "warning")
 		return
 
 	var placed := building_system.place_building(placing_def, origin, placing_rot)
@@ -755,7 +1134,7 @@ func _demolish_building(b: BuildingBase) -> void:
 	if b == null or not is_instance_valid(b) or b.definition == null:
 		return
 	if b.definition.id == &"core":
-		_post_toast("Core Hub cannot be demolished", "warning")
+		_post_toast("Origin Nexus cannot be dismantled", "warning")
 		return
 	var refund := b.definition.build_cost_credits * b.definition.refund_ratio
 	var was_selected := (selected_building == b)
@@ -892,7 +1271,7 @@ func copy_selected_blueprint() -> void:
 		_post_toast("Select a machine first to copy its blueprint", "warning")
 		return
 	if selected_building.definition.id == &"core":
-		_post_toast("Core Hub cannot be blueprinted", "warning")
+		_post_toast("Origin Nexus cannot be blueprinted", "warning")
 		return
 
 	var cfg: Dictionary = {}
@@ -942,7 +1321,7 @@ func paste_blueprint() -> void:
 	if def == null:
 		return
 	if not research_manager.sandbox_unlocked and def.required_tech != &"" and not research_manager.is_building_unlocked(def_id):
-		_post_toast("Blueprint machine is locked in Tech Tree", "warning")
+		_post_toast("Blueprint machine requires a Theorem in the Codex [T]", "warning")
 		return
 	_cancel_wire_drag()
 	current_state = ToolState.PLACING_BUILDING
@@ -1068,9 +1447,9 @@ func save_to_slot(slot: String, is_auto: bool = false) -> bool:
 		return false
 	var ok: bool = sm.save_game(slot, build_save_payload())
 	if ok:
-		_post_toast("Autosaved factory" if is_auto else ("Saved game to %s" % slot), "success")
+		_post_toast("Auto-archived atelier" if is_auto else ("Archived atelier to %s" % slot), "success")
 	else:
-		_post_toast("Failed to save game!", "error")
+		_post_toast("Failed to archive atelier!", "error")
 	return ok
 
 

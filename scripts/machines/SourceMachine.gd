@@ -115,11 +115,11 @@ func _peek_next_preview() -> String:
 		"evens":
 			return "2n"
 		"primes":
-			return "P(n)"
+			return "ℙ"
 		"fibonacci":
-			return "Fib"
+			return "Fₙ"
 		_:
-			return "1,2,3"
+			return "ℕ"
 
 
 static func _is_prime_small(n: int) -> bool:
@@ -147,6 +147,49 @@ func _get_display_subtitle() -> String:
 	if mode == "sequence":
 		return _last_emitted_str
 	return "SRC"
+
+
+func _draw_machine_interior(well_rect: Rect2, accent: Color, font: Font) -> void:
+	var c := well_rect.get_center()
+	var well_r := minf(well_rect.size.x, well_rect.size.y) * 0.36
+	var flash := clampf(_emit_flash, 0.0, 1.0)
+
+	# Deep amber Axiom Well basin
+	draw_circle(c, well_r, Color(0.035, 0.055, 0.10, 0.96))
+	draw_circle(c, well_r, Color(accent.r, accent.g, accent.b, 0.07 + 0.18 * flash))
+	draw_arc(c, well_r, 0.0, TAU, 32, Color(accent.r, accent.g, accent.b, 0.34 + 0.35 * flash), 0.9, true)
+
+	# Gentle pulsing concentric ripple rings inside the well
+	if status == Status.RUNNING or flash > 0.05:
+		for k in range(2):
+			var phase := fmod(_anim_phase * 0.62 + float(k) * 0.5, 1.0)
+			var rip_r := lerpf(2.2, well_r - 0.6, phase)
+			var rip_a := sin(phase * PI) * 0.44
+			draw_arc(c, rip_r, 0.0, TAU, 24, Color(accent.r, accent.g, accent.b, rip_a), 0.95, true)
+
+	# Crisp radial production progress arc around the well
+	var prog_r := well_r + 1.35
+	draw_arc(c, prog_r, 0.0, TAU, 32, Color(accent.r, accent.g, accent.b, 0.14), 1.3, true)
+	if _visual_progress > 0.01:
+		var a0 := -PI * 0.5
+		var a1 := a0 + TAU * clampf(_visual_progress, 0.0, 1.0)
+		var arc_col := accent.lightened(0.20 * flash)
+		draw_arc(c, prog_r, a0, a1, maxi(8, int(_visual_progress * 32.0)), arc_col, 1.5, true)
+		var tip := c + Vector2(cos(a1), sin(a1)) * prog_r
+		draw_circle(tip, 1.25, ThemePal.TEXT_PRIMARY)
+
+	# Bold constant numeral or mathematical set glyph
+	if font != null:
+		if mode == "constant":
+			var txt := str(constant_value)
+			var fsize := 11 if txt.length() <= 2 else 9
+			var txt_col := ThemePal.TEXT_PRIMARY.lerp(accent.lightened(0.45), flash * 0.5)
+			_draw_centered_text(font, c, txt, fsize, txt_col, true)
+		else:
+			var glyph := _peek_next_preview()
+			_draw_centered_text(font, c + Vector2(0.0, -2.0), glyph, 9, accent.lightened(0.25 + 0.25 * flash), true)
+			if _last_emitted_str != "":
+				_draw_centered_text(font, c + Vector2(0.0, 5.8), _last_emitted_str.left(5), 6, ThemePal.TEXT_PRIMARY, true)
 
 
 func serialize_state() -> Dictionary:

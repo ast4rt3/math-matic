@@ -18,7 +18,7 @@ anchor_right = 1.0
 anchor_bottom = 1.0
 grow_horizontal = 2
 grow_vertical = 2
-color = Color(0.0705882, 0.0823529, 0.109804, 1)
+color = Color(0.0431373, 0.0666667, 0.117647, 1)
 
 [node name="CenterContainer" type="CenterContainer" parent="."]
 layout_mode = 1
@@ -28,66 +28,76 @@ anchor_bottom = 1.0
 grow_horizontal = 2
 grow_vertical = 2
 
-[node name="VBoxContainer" type="VBoxContainer" parent="CenterContainer"]
+[node name="CardPanel" type="PanelContainer" parent="CenterContainer"]
 layout_mode = 2
-theme_override_constants/separation = 24
 
-[node name="HeaderBox" type="VBoxContainer" parent="CenterContainer/VBoxContainer"]
+[node name="VBoxContainer" type="VBoxContainer" parent="CenterContainer/CardPanel"]
+layout_mode = 2
+theme_override_constants/separation = 20
+
+[node name="HeaderBox" type="VBoxContainer" parent="CenterContainer/CardPanel/VBoxContainer"]
 layout_mode = 2
 theme_override_constants/separation = 6
 
-[node name="Title" type="Label" parent="CenterContainer/VBoxContainer/HeaderBox"]
+[node name="Title" type="Label" parent="CenterContainer/CardPanel/VBoxContainer/HeaderBox"]
 layout_mode = 2
-theme_override_colors/font_color = Color(0.32, 0.85, 0.98, 1)
-theme_override_font_sizes/font_size = 64
+theme_override_colors/font_color = Color(0.929412, 0.94902, 0.980392, 1)
+theme_override_font_sizes/font_size = 58
 text = "MATH-MATIC"
 horizontal_alignment = 1
 
-[node name="Subtitle" type="Label" parent="CenterContainer/VBoxContainer/HeaderBox"]
+[node name="Subtitle" type="Label" parent="CenterContainer/CardPanel/VBoxContainer/HeaderBox"]
 layout_mode = 2
-theme_override_colors/font_color = Color(0.65, 0.72, 0.82, 1)
-theme_override_font_sizes/font_size = 18
-text = "NUMERIC FACTORY & FORMULA TYCOON"
+theme_override_colors/font_color = Color(0.956863, 0.72549, 0.258824, 1)
+theme_override_font_sizes/font_size = 15
+text = "THE ANALYTICAL FACTORY"
 horizontal_alignment = 1
 
-[node name="ContinueBtn" type="Button" parent="CenterContainer/VBoxContainer"]
-custom_minimum_size = Vector2(420, 64)
+[node name="Tagline" type="Label" parent="CenterContainer/CardPanel/VBoxContainer/HeaderBox"]
 layout_mode = 2
-theme_override_font_sizes/font_size = 24
-text = "Continue"
+theme_override_colors/font_color = Color(0.545098, 0.607843, 0.705882, 1)
+theme_override_font_sizes/font_size = 13
+text = "Where numbers are raw ore, and formulas are industry."
+horizontal_alignment = 1
 
-[node name="GridContainer" type="GridContainer" parent="CenterContainer/VBoxContainer"]
+[node name="ContinueBtn" type="Button" parent="CenterContainer/CardPanel/VBoxContainer"]
+custom_minimum_size = Vector2(464, 58)
 layout_mode = 2
-theme_override_constants/h_separation = 20
-theme_override_constants/v_separation = 20
+theme_override_font_sizes/font_size = 19
+text = "Resume Atelier"
+
+[node name="GridContainer" type="GridContainer" parent="CenterContainer/CardPanel/VBoxContainer"]
+layout_mode = 2
+theme_override_constants/h_separation = 16
+theme_override_constants/v_separation = 16
 columns = 2
 
-[node name="PlayBtn" type="Button" parent="CenterContainer/VBoxContainer/GridContainer"]
-custom_minimum_size = Vector2(200, 120)
+[node name="PlayBtn" type="Button" parent="CenterContainer/CardPanel/VBoxContainer/GridContainer"]
+custom_minimum_size = Vector2(224, 92)
 layout_mode = 2
-theme_override_font_sizes/font_size = 26
-text = "Play Tycoon"
+theme_override_font_sizes/font_size = 20
+text = "New Atelier (Tycoon)"
 
-[node name="SandboxBtn" type="Button" parent="CenterContainer/VBoxContainer/GridContainer"]
-custom_minimum_size = Vector2(200, 120)
+[node name="SandboxBtn" type="Button" parent="CenterContainer/CardPanel/VBoxContainer/GridContainer"]
+custom_minimum_size = Vector2(224, 92)
 layout_mode = 2
-theme_override_font_sizes/font_size = 26
-text = "Sandbox"
+theme_override_font_sizes/font_size = 20
+text = "Free Sandbox"
 
-[node name="SettingsBtn" type="Button" parent="CenterContainer/VBoxContainer/GridContainer"]
-custom_minimum_size = Vector2(200, 120)
+[node name="SettingsBtn" type="Button" parent="CenterContainer/CardPanel/VBoxContainer/GridContainer"]
+custom_minimum_size = Vector2(224, 72)
 layout_mode = 2
-theme_override_font_sizes/font_size = 26
-text = "Settings"
+theme_override_font_sizes/font_size = 18
+text = "Atelier Settings"
 
-[node name="ExitBtn" type="Button" parent="CenterContainer/VBoxContainer/GridContainer"]
-custom_minimum_size = Vector2(200, 120)
+[node name="ExitBtn" type="Button" parent="CenterContainer/CardPanel/VBoxContainer/GridContainer"]
+custom_minimum_size = Vector2(224, 72)
 layout_mode = 2
-theme_override_font_sizes/font_size = 26
+theme_override_font_sizes/font_size = 18
 text = "Exit"
 
-[connection signal="pressed" from="CenterContainer/VBoxContainer/ContinueBtn" to="." method="_on_continue_pressed"]
-[connection signal="pressed" from="CenterContainer/VBoxContainer/GridContainer/PlayBtn" to="." method="_on_play_pressed"]
-[connection signal="pressed" from="CenterContainer/VBoxContainer/GridContainer/SandboxBtn" to="." method="_on_sandbox_pressed"]
-[connection signal="pressed" from="CenterContainer/VBoxContainer/GridContainer/SettingsBtn" to="." method="_on_settings_pressed"]
-[connection signal="pressed" from="CenterContainer/VBoxContainer/GridContainer/ExitBtn" to="." method="_on_exit_pressed"]
+[connection signal="pressed" from="CenterContainer/CardPanel/VBoxContainer/ContinueBtn" to="." method="_on_continue_pressed"]
+[connection signal="pressed" from="CenterContainer/CardPanel/VBoxContainer/GridContainer/PlayBtn" to="." method="_on_play_pressed"]
+[connection signal="pressed" from="CenterContainer/CardPanel/VBoxContainer/GridContainer/SandboxBtn" to="." method="_on_sandbox_pressed"]
+[connection signal="pressed" from="CenterContainer/CardPanel/VBoxContainer/GridContainer/SettingsBtn" to="." method="_on_settings_pressed"]
+[connection signal="pressed" from="CenterContainer/CardPanel/VBoxContainer/GridContainer/ExitBtn" to="." method="_on_exit_pressed"]

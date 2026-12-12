@@ -196,6 +196,131 @@ func _get_display_subtitle() -> String:
 	return expression.left(8)
 
 
+func _get_normalized_cycle_progress() -> float:
+	var needed := float(maxi(1, get_effective_cycle_ticks()))
+	return clampf(cycle_progress / needed, 0.0, 1.0)
+
+
+func _draw_machine_interior(well_rect: Rect2, accent: Color, font: Font) -> void:
+	var fp := get_effective_footprint()
+	var half := Vector2(fp) * (float(TILE_SIZE) * 0.5)
+	var flash := clampf(_emit_flash, 0.0, 1.0)
+	var is_valid_prog := (program != null and program.is_valid and not _halted_on_error)
+	var screen_accent := accent if is_valid_prog else ThemePal.STATUS_ERROR
+
+	# Luminous Amethyst Display Screen rect
+	var pad_x := 6.0 if fp.x <= 3 else 7.5
+	var top_pad := 7.2 if fp.x <= 3 else 8.5
+	var bot_pad := 3.5 if fp.x <= 3 else 5.0
+	var screen_rect := Rect2(
+		well_rect.position.x + pad_x,
+		well_rect.position.y + top_pad,
+		well_rect.size.x - pad_x * 2.0,
+		well_rect.size.y - top_pad - bot_pad
+	)
+	var sc := screen_rect.get_center()
+
+	# Subtle bus traces from each port edge into the display screen
+	if definition != null:
+		var in_idx := 0
+		for i in range(definition.ports.size()):
+			var p := definition.ports[i]
+			var lt := get_port_local_tile(i)
+			var facing := get_port_world_facing(i)
+			var fvec := Vector2(facing)
+			var tile_center := -half + (Vector2(lt) + Vector2(0.5, 0.5)) * float(TILE_SIZE)
+			var port_inner := tile_center + fvec * (float(TILE_SIZE) * 0.5 - 4.2)
+			var clamped_target := Vector2(
+				clampf(port_inner.x, screen_rect.position.x, screen_rect.end.x),
+				clampf(port_inner.y, screen_rect.position.y, screen_rect.end.y)
+			)
+			var trace_col := Color(0.24, 0.34, 0.48, 0.35)
+			if p.role == PortDef.Role.INPUT:
+				var used := (program != null and program.is_valid and (program.used_vars_mask & (1 << in_idx)) != 0)
+				if used:
+					var in_buf: Array = input_buffers[i]
+					var has_buf: bool = not in_buf.is_empty()
+					var boost := 0.35 if has_buf else 0.0
+					trace_col = Color(ThemePal.PORT_INPUT.r, ThemePal.PORT_INPUT.g, ThemePal.PORT_INPUT.b, 0.55 + boost)
+				in_idx += 1
+			else:
+				trace_col = Color(ThemePal.PORT_OUTPUT.r, ThemePal.PORT_OUTPUT.g, ThemePal.PORT_OUTPUT.b, 0.55 + 0.40 * flash)
+			draw_line(port_inner, clamped_target, trace_col, 1.2)
+			draw_circle(clamped_target, 1.2, trace_col)
+
+	# Glowing Tier Pips (I / II / III) along top of well
+	var pip_count := clampi(tier, 1, 3)
+	var pip_spacing := 6.5
+	var pip_y := well_rect.position.y + 3.6
+	var pip_start_x := sc.x - float(pip_count - 1) * pip_spacing * 0.5
+	for k in range(pip_count):
+		var px := pip_start_x + float(k) * pip_spacing
+		var pp := Vector2(px, pip_y)
+		draw_circle(pp, 2.5, Color(accent.r, accent.g, accent.b, 0.24))
+		var pip_d := PackedVector2Array([
+			pp + Vector2(0.0, -1.7),
+			pp + Vector2(2.1, 0.0),
+			pp + Vector2(0.0, 1.7),
+			pp + Vector2(-2.1, 0.0),
+		])
+		draw_colored_polygon(pip_d, accent.lightened(0.25 + 0.25 * flash))
+
+	# Display Screen housing
+	var screen_fill := Color(0.03, 0.045, 0.10, 0.98).lerp(screen_accent, 0.12 * flash)
+	var screen_border := screen_accent.lightened(0.25 * flash)
+	_draw_rounded_rect(screen_rect, 2.2, screen_fill, Color(screen_border.r, screen_border.g, screen_border.b, 0.82), 1.0)
+
+	# Subtle inner top glass glint
+	draw_line(
+		Vector2(screen_rect.position.x + 2.0, screen_rect.position.y + 1.2),
+		Vector2(screen_rect.end.x - 2.0, screen_rect.position.y + 1.2),
+		Color(screen_accent.r, screen_accent.g, screen_accent.b, 0.22),
+		1.0
+	)
+
+	# Active formula expression & live output readout
+	if font != null:
+		var max_chars := 7 if fp.x <= 3 else 11
+		var expr_clean := expression.strip_edges().replace(" ", "")
+		if expr_clean == "":
+			expr_clean = "f(a,b)"
+		elif expr_clean.length() > max_chars:
+			expr_clean = expr_clean.left(max_chars - 1) + "…"
+		var expr_size := 7 if fp.x <= 3 else 8
+		var expr_y := screen_rect.position.y + screen_rect.size.y * 0.34
+		_draw_centered_text(font, Vector2(sc.x, expr_y), expr_clean, expr_size, ThemePal.TEXT_PRIMARY, false)
+
+		var sub_txt := ""
+		var sub_col := accent.lightened(0.32)
+		if not is_valid_prog:
+			sub_txt = "ERR"
+			sub_col = ThemePal.STATUS_ERROR
+		elif last_result_str != "":
+			sub_txt = "⇒ " + last_result_str.left(6)
+		else:
+			match max_vars:
+				2: sub_txt = "f(a,b)"
+				3: sub_txt = "f(a,b,c)"
+				_: sub_txt = "f(a..d)"
+			sub_col = ThemePal.TEXT_MUTED
+		var sub_y := screen_rect.position.y + screen_rect.size.y * 0.68
+		_draw_centered_text(font, Vector2(sc.x, sub_y), sub_txt, 6 if fp.x <= 3 else 7, sub_col, false)
+
+	# Sweeping synthesis progress bar along bottom inner edge of screen
+	var bar_margin := 2.2
+	var bar_rect := Rect2(
+		screen_rect.position.x + bar_margin,
+		screen_rect.end.y - 3.2,
+		screen_rect.size.x - bar_margin * 2.0,
+		1.8
+	)
+	draw_rect(bar_rect, Color(screen_accent.r, screen_accent.g, screen_accent.b, 0.16), true)
+	if _visual_progress > 0.01:
+		var fill_w := bar_rect.size.x * clampf(_visual_progress, 0.0, 1.0)
+		draw_rect(Rect2(bar_rect.position, Vector2(fill_w, bar_rect.size.y)), screen_accent.lightened(0.20), true)
+		draw_circle(Vector2(bar_rect.position.x + fill_w, bar_rect.position.y + bar_rect.size.y * 0.5), 1.2, ThemePal.TEXT_PRIMARY)
+
+
 func serialize_state() -> Dictionary:
 	var d := super.serialize_state()
 	d["tier"] = tier

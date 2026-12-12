@@ -276,10 +276,22 @@ private:
 	int preview_tier = 1;
 	int preview_wire_type = WIRE_CLASSIC;
 
-	// Cached drawing resources
+	// Cached drawing resources & zero-allocation draw scratch buffers
 	Ref<Font> cached_font;
+	bool font_checked = false;
+	bool font_has_empty_set = false;
+	PackedVector2Array scratch_classic_batches[3];
+	PackedVector2Array scratch_chevron_batches[3];
+	PackedVector2Array scratch_pill_pts;
+	PackedVector2Array scratch_chevron_pts;
+	std::vector<const WireCell *> scratch_visible_cells;
+	std::vector<const WireCell *> scratch_classic_cells[3];
+	std::vector<const WireCell *> scratch_junctions;
+	std::vector<const WireCell *> scratch_crossings;
+	std::vector<const WireCell *> scratch_cells_with_items;
 
 	// Internal helpers
+	void ensure_cached_font();
 	static Vector2i sanitize_dir(Vector2i d) noexcept;
 	static uint8_t clamp_tier(int t) noexcept;
 	static double tier_speed_tps(uint8_t tier) noexcept;
@@ -309,6 +321,7 @@ private:
 	void sync_active_flag(const WireCell &cell);
 
 	void draw_chevron(Vector2 pos, float angle, float half_len, Color color, float width);
+	void draw_pill(Vector2 center, float w, float h, Color color);
 	void draw_math_item(Vector2 pos, const MathValuePOD &val, float zoom);
 	void draw_wire_preview(Vector2i p, Vector2i in_dir, Vector2i out_dir);
 

@@ -377,13 +377,16 @@ func _complete_contract(contract: _ContractData) -> void:
 	var events := _get_events()
 	if events != null:
 		events.contract_completed.emit(contract.id, contract.reward_credits)
+		if events.has_method("post_notification"):
+			var label: String = contract.title if not contract.title.is_empty() else contract.id
+			events.post_notification("Commission Proved: %s (+◈ %.0f)" % [label, contract.reward_credits], "success")
 
 
 func _populate_default_standing_orders() -> void:
 	var s1 := _ContractData.new()
 	s1.id = "standing_primes"
-	s1.title = "Standing Order: Primes > 10"
-	s1.description = "Steady market demand for primes above 10 (immune to oversupply)."
+	s1.title = "Standing Proof: Primes (ℙ > 10)"
+	s1.description = "Perpetual Proof Exchange demand for primes > 10 (immune to saturation)."
 	s1.kind = "standing"
 	s1.tier = 3
 	s1.matcher = {"matcher": "prime_gt", "min": 10}
@@ -392,8 +395,8 @@ func _populate_default_standing_orders() -> void:
 
 	var s2 := _ContractData.new()
 	s2.id = "standing_fractions"
-	s2.title = "Standing Order: Exact Fractions"
-	s2.description = "Steady market demand for exact rational fractions."
+	s2.title = "Standing Proof: Exact Fractions (ℚ)"
+	s2.description = "Perpetual Proof Exchange demand for exact rational fractions (immune to saturation)."
 	s2.kind = "standing"
 	s2.tier = 3
 	s2.matcher = {"matcher": "rational"}
@@ -414,133 +417,145 @@ func _generate_contract(tier: int) -> _ContractData:
 	match tier:
 		1:
 			var targets: Array[String] = ["2", "3", "4", "6"]
+			var titles: Array[String] = [
+				"Axiom Study: 2",
+				"Triad Synthesis: 3",
+				"Square Seed: 4",
+				"Perfect Composite: 6",
+			]
+			var descs: Array[String] = [
+				"Synthesize 15 × 2 from starter unity axioms.",
+				"Deliver 20 × 3 to calibrate early arithmetic streams.",
+				"Combine axioms to prove 25 × 4 at the Origin Nexus.",
+				"Deliver 30 × 6 — the smallest perfect number.",
+			]
 			var tgt: String = targets[variant]
 			c.kind = "quota"
 			c.matcher = {"matcher": "exact", "target": tgt}
 			c.target_count = 15 + variant * 5
 			c.reward_credits = 45.0 + float(variant) * 15.0
-			c.title = "Deliver %d x %s" % [c.target_count, tgt]
-			c.description = "Combine starter digits to produce %s." % tgt
+			c.title = titles[variant]
+			c.description = descs[variant]
 		2:
 			if variant == 0:
 				c.kind = "quota"
 				c.matcher = {"matcher": "exact", "target": "12"}
 				c.target_count = 30
 				c.reward_credits = 150.0
-				c.title = "Deliver 30 x 12"
-				c.description = "Industrial order for exact value 12."
+				c.title = "Composite Study: 12"
+				c.description = "Synthesize 30 × 12 for the Academy's composite ledger."
 			elif variant == 1:
 				c.kind = "predicate"
 				c.matcher = {"matcher": "even", "min": 4}
 				c.target_count = 35
 				c.reward_credits = 160.0
-				c.title = "Deliver 35 Evens > 4"
-				c.description = "Any even integer greater than 4."
+				c.title = "Parity Verification"
+				c.description = "Deliver 35 even integers > 4 (6, 8, 10…) to verify parity."
 			elif variant == 2:
 				c.kind = "rate"
 				c.matcher = {"matcher": "exact", "target": "8"}
 				c.target_rate = 1.5
 				c.sustain_seconds = 10.0
 				c.reward_credits = 190.0
-				c.title = "Sustain 1.5/s of 8 (10s)"
-				c.description = "Keep steady throughput of 8 flowing into the Core."
+				c.title = "Sustained Flux Proof: 8"
+				c.description = "Maintain ≥ 1.5/s of 8 into the Origin Nexus for 10s."
 			else:
 				c.kind = "predicate"
 				c.matcher = {"matcher": "square", "min": 1}
 				c.target_count = 25
 				c.reward_credits = 180.0
-				c.title = "Deliver 25 Squares > 1"
-				c.description = "Deliver perfect squares (4, 9, 16, 25...)."
+				c.title = "Quadratic Lattice"
+				c.description = "Deliver 25 perfect squares > 1 (4, 9, 16, 25…)."
 		3:
 			if variant == 0:
 				c.kind = "predicate"
 				c.matcher = {"matcher": "prime_gt", "min": 10}
 				c.target_count = 30
 				c.reward_credits = 360.0
-				c.title = "Deliver 30 Primes > 10"
-				c.description = "Prime synthesis order."
+				c.title = "Prime Census (ℙ > 10)"
+				c.description = "Deliver 30 prime numbers > 10 for the prime registry."
 			elif variant == 1:
 				c.kind = "predicate"
 				c.matcher = {"matcher": "rational"}
 				c.target_count = 40
 				c.reward_credits = 340.0
-				c.title = "Deliver 40 Fractions"
-				c.description = "Produce exact non-integer rational fractions."
+				c.title = "Rational Precision (ℚ)"
+				c.description = "Synthesize 40 exact non-integer fractions ∈ ℚ."
 			elif variant == 2:
 				c.kind = "rate"
 				c.matcher = {"matcher": "exact", "target": "24"}
 				c.target_rate = 2.0
 				c.sustain_seconds = 12.0
 				c.reward_credits = 420.0
-				c.title = "Sustain 2.0/s of 24 (12s)"
-				c.description = "Sustained production of 24."
+				c.title = "Sustained Flux Proof: 24"
+				c.description = "Sustain ≥ 2.0/s of 4! (24) continuously for 12s."
 			else:
 				c.kind = "quota"
 				c.matcher = {"matcher": "exact", "target": "3/4"}
 				c.target_count = 35
 				c.reward_credits = 380.0
-				c.title = "Deliver 35 x 3/4"
-				c.description = "Precision fractional ratio 3/4."
+				c.title = "Harmonic Ratio: 3/4"
+				c.description = "Deliver 35 × 3/4 in exact rational form."
 		4:
 			if variant == 0:
 				c.kind = "predicate"
 				c.matcher = {"matcher": "prime_gt", "min": 50}
 				c.target_count = 40
 				c.reward_credits = 780.0
-				c.title = "Deliver 40 Primes > 50"
-				c.description = "High-value prime number contract."
+				c.title = "Deep Prime Survey (ℙ > 50)"
+				c.description = "Prove 40 high-order primes > 50 for the Exchange."
 			elif variant == 1:
 				c.kind = "quota"
 				c.matcher = {"matcher": "exact", "target": "144"}
 				c.target_count = 50
 				c.reward_credits = 720.0
-				c.title = "Deliver 50 x 144"
-				c.description = "Bulk order for 12 squared."
+				c.title = "Gross Square: 12²"
+				c.description = "Deliver 50 × 144 (12²) to fulfill a guild commission."
 			elif variant == 2:
 				c.kind = "rate"
 				c.matcher = {"matcher": "prime_gt", "min": 10}
 				c.target_rate = 2.5
 				c.sustain_seconds = 15.0
 				c.reward_credits = 900.0
-				c.title = "Sustain 2.5/s Primes > 10"
-				c.description = "High-throughput prime manufacturing."
+				c.title = "Prime Flux Proof (ℙ > 10)"
+				c.description = "Sustain ≥ 2.5/s of primes > 10 for 15s."
 			else:
 				c.kind = "predicate"
 				c.matcher = {"matcher": "int_gt", "min": 100}
 				c.target_count = 60
 				c.reward_credits = 680.0
-				c.title = "Deliver 60 Ints > 100"
-				c.description = "Large integer production quota."
+				c.title = "Centurion Bound (> 100)"
+				c.description = "Deliver 60 integers strictly greater than 100."
 		_:
 			if variant == 0:
 				c.kind = "predicate"
 				c.matcher = {"matcher": "prime_gt", "min": 100}
 				c.target_count = 60
 				c.reward_credits = 1500.0
-				c.title = "Deliver 60 Primes > 100"
-				c.description = "Tier 5 cryptographic prime batch."
+				c.title = "Cryptographic Primes (ℙ > 100)"
+				c.description = "Prove 60 primes > 100 for sovereign cipher keys."
 			elif variant == 1:
 				c.kind = "rate"
 				c.matcher = {"matcher": "rational"}
 				c.target_rate = 4.0
 				c.sustain_seconds = 15.0
 				c.reward_credits = 1600.0
-				c.title = "Sustain 4.0/s Fractions"
-				c.description = "Industrial fractional pipeline."
+				c.title = "Continuum Flux (ℚ)"
+				c.description = "Sustain ≥ 4.0/s of exact rational fractions for 15s."
 			elif variant == 2:
 				c.kind = "predicate"
 				c.matcher = {"matcher": "square", "min": 64}
 				c.target_count = 50
 				c.reward_credits = 1400.0
-				c.title = "Deliver 50 Squares > 64"
-				c.description = "High-order square numbers."
+				c.title = "High-Order Squares (> 8²)"
+				c.description = "Deliver 50 perfect squares strictly greater than 64."
 			else:
 				c.kind = "quota"
 				c.matcher = {"matcher": "exact", "target": "256"}
 				c.target_count = 80
 				c.reward_credits = 1350.0
-				c.title = "Deliver 80 x 256"
-				c.description = "Power-of-two bulk fulfillment."
+				c.title = "Binary Octave: 2⁸"
+				c.description = "Fulfill 80 × 256 (2⁸) at full workshop throughput."
 
 	return c
 

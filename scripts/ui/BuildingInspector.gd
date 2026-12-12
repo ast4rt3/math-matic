@@ -6,16 +6,60 @@ signal demolish_requested(building: BuildingBase)
 signal blueprint_copy_requested(building: BuildingBase)
 signal closed()
 
-const COLOR_BG := Color(0.08, 0.10, 0.14, 0.96)
-const COLOR_CARD := Color(0.12, 0.15, 0.21, 0.96)
-const COLOR_BORDER := Color(0.26, 0.33, 0.44, 0.92)
-const COLOR_CYAN := Color(0.22, 0.86, 0.98, 1.0)
-const COLOR_EMERALD := Color(0.22, 0.86, 0.56, 1.0)
-const COLOR_AMBER := Color(0.96, 0.72, 0.24, 1.0)
-const COLOR_ORANGE := Color(0.96, 0.52, 0.20, 1.0)
-const COLOR_RED := Color(0.94, 0.34, 0.38, 1.0)
-const COLOR_TEXT := Color(0.92, 0.95, 0.99, 1.0)
-const COLOR_MUTED := Color(0.60, 0.67, 0.78, 1.0)
+# Canonical Mathematical Atelier Palette
+const COLOR_BG := Color(0.055, 0.086, 0.149, 0.95) # #0E1626
+const COLOR_CARD := Color(0.078, 0.122, 0.200, 0.96) # #141F33
+const COLOR_CARD_HOVER := Color(0.110, 0.169, 0.275, 0.98) # #1C2B46
+const COLOR_RECESSED := Color(0.043, 0.067, 0.118, 0.98) # #0B111E
+const COLOR_BORDER := Color(0.165, 0.231, 0.345, 0.92) # #2A3B58
+const COLOR_HIGHLIGHT := Color(0.243, 0.337, 0.494, 0.90) # #3E567E
+
+const COLOR_GOLD := Color(0.957, 0.725, 0.259, 1.0) # #F4B942
+const COLOR_CYAN := Color(0.298, 0.788, 0.941, 1.0) # #4CC9F0
+const COLOR_MINT := Color(0.180, 0.769, 0.714, 1.0) # #2EC4B6
+const COLOR_AMETHYST := Color(0.702, 0.533, 1.000, 1.0) # #B388FF
+const COLOR_IVORY := Color(0.914, 0.847, 0.651, 1.0) # #E9D8A6
+const COLOR_EMERALD := Color(0.204, 0.827, 0.600, 1.0) # #34D399
+const COLOR_AMBER := Color(0.984, 0.749, 0.141, 1.0) # #FBBF24
+const COLOR_ORANGE := Color(0.984, 0.573, 0.235, 1.0) # #FB923C
+const COLOR_RED := Color(0.973, 0.443, 0.443, 1.0) # #F87171
+const COLOR_TEXT := Color(0.929, 0.949, 0.980, 1.0) # #EDF2FA
+const COLOR_MUTED := Color(0.545, 0.608, 0.706, 1.0) # #8B9BB4
+
+const CATEGORY_DISPLAY: Dictionary = {
+	"Sources": "AXIOMS",
+	"Operators": "ALGEBRA",
+	"Routing": "STREAMS",
+	"Formulas": "SYNTHESIZERS",
+	"Utility": "FOUNDATIONS",
+	"Wires": "CONDUITS",
+	"Defense": "SENTINELS",
+}
+
+const CATEGORY_COLORS: Dictionary = {
+	"Sources": COLOR_GOLD,
+	"Operators": COLOR_CYAN,
+	"Routing": COLOR_MINT,
+	"Formulas": COLOR_AMETHYST,
+	"Utility": COLOR_IVORY,
+	"Wires": Color(0.220, 0.741, 0.973, 1.0),
+	"Defense": Color(0.949, 0.373, 0.361, 1.0),
+}
+
+const OP_DISPLAY_LABELS: Dictionary = {
+	"+": "+",
+	"-": "−",
+	"*": "×",
+	"/": "÷",
+	"%": "%",
+	"^": "^",
+	"sqrt": "√",
+	"pi": "π",
+	"e": "e",
+	"abs": "|x|",
+	"floor": "⌊x⌋",
+	"ceil": "⌈x⌉",
+}
 
 const ALL_DIGITS: Array[int] = [-1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
 
@@ -28,11 +72,15 @@ var _connected_events: bool = false
 var _poll_timer: float = 0.0
 
 # Header widgets
+var _header_strip: ColorRect
+var _category_label: Label
 var _title_label: Label
 var _status_pill: PanelContainer
 var _status_label: Label
 var _status_msg_label: Label
-var _stats_label: Label
+var _in_stat_label: Label
+var _out_stat_label: Label
+var _flux_stat_label: Label
 var _rotate_btn: Button
 var _copy_btn: Button
 var _demolish_btn: Button
@@ -43,6 +91,7 @@ var _ports_summary_label: Label = null
 var _formula_edit: LineEdit = null
 var _formula_status_label: Label = null
 var _formula_caret_label: Label = null
+var _formula_complexity_bar: ProgressBar = null
 var _formula_preview_label: Label = null
 var _formula_resume_btn: Button = null
 var _core_summary_label: Label = null
@@ -106,51 +155,71 @@ func _build_shell() -> void:
 	anchor_right = 1.0
 	anchor_top = 0.0
 	anchor_bottom = 1.0
-	offset_left = -362.0
-	offset_right = -10.0
-	offset_top = 56.0
-	offset_bottom = -140.0
+	offset_left = -364.0
+	offset_right = -12.0
+	offset_top = 64.0
+	offset_bottom = -120.0
+	grow_horizontal = Control.GROW_DIRECTION_BEGIN
+	clip_contents = true
 	mouse_filter = Control.MOUSE_FILTER_STOP
-	add_theme_stylebox_override("panel", _make_style(COLOR_BG, COLOR_CYAN, 8, 2, 10))
+	add_theme_stylebox_override("panel", _make_style(COLOR_BG, COLOR_BORDER, 10, 1, 10))
 
 	var root_vbox := VBoxContainer.new()
-	root_vbox.add_theme_constant_override("separation", 8)
+	root_vbox.add_theme_constant_override("separation", 6)
 	add_child(root_vbox)
+
+	# Category-colored header strip
+	_header_strip = ColorRect.new()
+	_header_strip.custom_minimum_size = Vector2(0, 3)
+	_header_strip.color = COLOR_CYAN
+	_header_strip.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	root_vbox.add_child(_header_strip)
 
 	# Title row
 	var title_row := HBoxContainer.new()
+	title_row.add_theme_constant_override("separation", 8)
 	root_vbox.add_child(title_row)
 
+	var title_col := VBoxContainer.new()
+	title_col.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	title_col.add_theme_constant_override("separation", 1)
+	title_row.add_child(title_col)
+
+	_category_label = Label.new()
+	_category_label.text = "ATELIER INSPECTOR"
+	_category_label.add_theme_font_size_override("font_size", 10)
+	_category_label.add_theme_color_override("font_color", COLOR_CYAN)
+	title_col.add_child(_category_label)
+
 	_title_label = Label.new()
-	_title_label.text = "Building"
+	_title_label.text = "Machine"
 	_title_label.add_theme_font_size_override("font_size", 17)
 	_title_label.add_theme_color_override("font_color", COLOR_TEXT)
-	_title_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	title_row.add_child(_title_label)
+	title_col.add_child(_title_label)
 
 	var close_btn := Button.new()
 	close_btn.text = "✕"
-	close_btn.custom_minimum_size = Vector2(28, 26)
+	close_btn.custom_minimum_size = Vector2(28, 28)
 	close_btn.focus_mode = Control.FOCUS_NONE
-	_style_btn(close_btn)
+	_style_btn(close_btn, false, COLOR_HIGHLIGHT)
 	close_btn.pressed.connect(func():
 		inspect_building(null)
 		closed.emit()
 	)
 	title_row.add_child(close_btn)
 
-	# Status LED row
+	# Status pill row
 	var status_row := HBoxContainer.new()
 	status_row.add_theme_constant_override("separation", 8)
 	root_vbox.add_child(status_row)
 
 	_status_pill = PanelContainer.new()
-	_status_pill.add_theme_stylebox_override("panel", _make_style(Color(0.10, 0.28, 0.20), COLOR_EMERALD, 10, 1, 4))
+	_status_pill.add_theme_stylebox_override("panel", _make_style(Color(0.06, 0.22, 0.16), COLOR_EMERALD, 8, 1, 4))
 	status_row.add_child(_status_pill)
 
 	_status_label = Label.new()
-	_status_label.text = "RUNNING"
-	_status_label.add_theme_font_size_override("font_size", 11)
+	_status_label.text = "FLOWING"
+	_status_label.add_theme_font_size_override("font_size", 10)
 	_status_label.add_theme_color_override("font_color", COLOR_EMERALD)
 	_status_pill.add_child(_status_label)
 
@@ -162,12 +231,37 @@ func _build_shell() -> void:
 	_status_msg_label.clip_text = true
 	status_row.add_child(_status_msg_label)
 
-	# Throughput + Compute stats
-	_stats_label = Label.new()
-	_stats_label.text = "In: 0.0/s  •  Out: 0.0/s  •  1.0 CU"
-	_stats_label.add_theme_font_size_override("font_size", 12)
-	_stats_label.add_theme_color_override("font_color", COLOR_TEXT)
-	root_vbox.add_child(_stats_label)
+	# Recessed Live Telemetry Bar (In/s | Out/s | Φ Flux)
+	var stat_panel := PanelContainer.new()
+	stat_panel.add_theme_stylebox_override("panel", _make_style(COLOR_RECESSED, COLOR_BORDER, 8, 1, 7))
+	root_vbox.add_child(stat_panel)
+
+	var stat_row := HBoxContainer.new()
+	stat_row.add_theme_constant_override("separation", 6)
+	stat_panel.add_child(stat_row)
+
+	_in_stat_label = Label.new()
+	_in_stat_label.text = "In 0.0/s"
+	_in_stat_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_in_stat_label.add_theme_font_size_override("font_size", 11)
+	_in_stat_label.add_theme_color_override("font_color", COLOR_MINT)
+	stat_row.add_child(_in_stat_label)
+
+	_out_stat_label = Label.new()
+	_out_stat_label.text = "Out 0.0/s"
+	_out_stat_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_out_stat_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_out_stat_label.add_theme_font_size_override("font_size", 11)
+	_out_stat_label.add_theme_color_override("font_color", COLOR_GOLD)
+	stat_row.add_child(_out_stat_label)
+
+	_flux_stat_label = Label.new()
+	_flux_stat_label.text = "Φ 1.0"
+	_flux_stat_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_flux_stat_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	_flux_stat_label.add_theme_font_size_override("font_size", 11)
+	_flux_stat_label.add_theme_color_override("font_color", COLOR_IVORY)
+	stat_row.add_child(_flux_stat_label)
 
 	# Action buttons
 	var actions := HBoxContainer.new()
@@ -177,9 +271,9 @@ func _build_shell() -> void:
 	_rotate_btn = Button.new()
 	_rotate_btn.text = "Rotate [R]"
 	_rotate_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_rotate_btn.add_theme_font_size_override("font_size", 12)
+	_rotate_btn.add_theme_font_size_override("font_size", 11)
 	_rotate_btn.focus_mode = Control.FOCUS_NONE
-	_style_btn(_rotate_btn)
+	_style_btn(_rotate_btn, false, COLOR_CYAN)
 	_rotate_btn.pressed.connect(func():
 		if selected_building != null and is_instance_valid(selected_building):
 			rotate_requested.emit(selected_building)
@@ -187,11 +281,11 @@ func _build_shell() -> void:
 	actions.add_child(_rotate_btn)
 
 	_copy_btn = Button.new()
-	_copy_btn.text = "Copy"
-	_copy_btn.custom_minimum_size = Vector2(62, 0)
-	_copy_btn.add_theme_font_size_override("font_size", 12)
+	_copy_btn.text = "Blueprint"
+	_copy_btn.custom_minimum_size = Vector2(74, 0)
+	_copy_btn.add_theme_font_size_override("font_size", 11)
 	_copy_btn.focus_mode = Control.FOCUS_NONE
-	_style_btn(_copy_btn, false, COLOR_AMBER)
+	_style_btn(_copy_btn, false, COLOR_GOLD)
 	_copy_btn.pressed.connect(func():
 		if selected_building != null and is_instance_valid(selected_building):
 			blueprint_copy_requested.emit(selected_building)
@@ -199,9 +293,9 @@ func _build_shell() -> void:
 	actions.add_child(_copy_btn)
 
 	_demolish_btn = Button.new()
-	_demolish_btn.text = "Demolish"
+	_demolish_btn.text = "Dismantle"
 	_demolish_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_demolish_btn.add_theme_font_size_override("font_size", 12)
+	_demolish_btn.add_theme_font_size_override("font_size", 11)
 	_demolish_btn.focus_mode = Control.FOCUS_NONE
 	_style_btn(_demolish_btn, false, COLOR_RED)
 	_demolish_btn.pressed.connect(func():
@@ -220,7 +314,7 @@ func _build_shell() -> void:
 
 	_body_box = VBoxContainer.new()
 	_body_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_body_box.add_theme_constant_override("separation", 10)
+	_body_box.add_theme_constant_override("separation", 6)
 	scroll.add_child(_body_box)
 
 
@@ -229,6 +323,7 @@ func _clear_body() -> void:
 	_formula_edit = null
 	_formula_status_label = null
 	_formula_caret_label = null
+	_formula_complexity_bar = null
 	_formula_preview_label = null
 	_formula_resume_btn = null
 	_core_summary_label = null
@@ -247,6 +342,17 @@ func _rebuild_for_building() -> void:
 		return
 
 	var def: BuildingDefinition = selected_building.definition
+	var cat_key := def.category if def != null else "Utility"
+	var cat_col: Color = CATEGORY_COLORS.get(cat_key, COLOR_CYAN)
+	var cat_name := str(CATEGORY_DISPLAY.get(cat_key, cat_key.to_upper()))
+
+	if is_instance_valid(_header_strip):
+		_header_strip.color = cat_col
+	if is_instance_valid(_category_label):
+		_category_label.text = cat_name
+		_category_label.add_theme_color_override("font_color", cat_col)
+	add_theme_stylebox_override("panel", _make_style(COLOR_BG, Color(cat_col.r, cat_col.g, cat_col.b, 0.55), 10, 1, 12))
+
 	_title_label.text = def.display_name if def != null else selected_building.name
 
 	var is_core: bool = def != null and def.id == &"core"
@@ -255,9 +361,9 @@ func _rebuild_for_building() -> void:
 	_demolish_btn.disabled = is_core
 	if def != null and not is_core:
 		var refund := def.build_cost_credits * def.refund_ratio
-		_demolish_btn.text = "Demolish (+$%.0f)" % refund
+		_demolish_btn.text = "Dismantle (+◈ %.0f)" % refund
 	else:
-		_demolish_btn.text = "Core Protected"
+		_demolish_btn.text = "Nexus Protected"
 
 	if def != null and not def.description.is_empty():
 		var desc := Label.new()
@@ -279,37 +385,40 @@ func _rebuild_for_building() -> void:
 		_build_core_inspector(selected_building as CoreBuilding)
 	elif selected_building is ComputeGenerator:
 		var cg := selected_building as ComputeGenerator
+		var card := PanelContainer.new()
+		card.add_theme_stylebox_override("panel", _make_style(COLOR_CARD, COLOR_IVORY, 8, 1, 10))
 		var lbl := Label.new()
-		lbl.text = "Provides +%.0f Compute Capacity (CU) to your factory." % cg.compute_capacity
+		lbl.text = "Expands workshop Logic Flux capacity by +%.0f Φ." % cg.compute_capacity
 		lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		lbl.add_theme_font_size_override("font_size", 12)
-		lbl.add_theme_color_override("font_color", COLOR_EMERALD)
-		_body_box.add_child(lbl)
+		lbl.add_theme_color_override("font_color", COLOR_IVORY)
+		card.add_child(lbl)
+		_body_box.add_child(card)
 	elif selected_building is TurretMachine:
 		_turret_stats_label = Label.new()
 		_turret_stats_label.add_theme_font_size_override("font_size", 12)
+		_turret_stats_label.add_theme_color_override("font_color", COLOR_TEXT)
 		_turret_stats_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		_body_box.add_child(_turret_stats_label)
 
 	# Port buffers section (except Core which has 8 ports & own summary)
 	if not is_core and def != null and not def.ports.is_empty():
 		_body_box.add_child(HSeparator.new())
-		var p_hdr := Label.new()
-		p_hdr.text = "PORT BUFFERS"
-		p_hdr.add_theme_font_size_override("font_size", 11)
-		p_hdr.add_theme_color_override("font_color", COLOR_CYAN)
-		_body_box.add_child(p_hdr)
+		_body_box.add_child(_add_section_label("CONDUIT PORT BUFFERS", cat_col))
+
+		var p_card := PanelContainer.new()
+		p_card.add_theme_stylebox_override("panel", _make_style(COLOR_RECESSED, COLOR_BORDER, 7, 1, 7))
+		_body_box.add_child(p_card)
 
 		_ports_summary_label = Label.new()
 		_ports_summary_label.add_theme_font_size_override("font_size", 11)
 		_ports_summary_label.add_theme_color_override("font_color", COLOR_TEXT)
 		_ports_summary_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-		_body_box.add_child(_ports_summary_label)
+		p_card.add_child(_ports_summary_label)
 
 
 func _build_source_editor(src: SourceMachine) -> void:
-	var sec := _add_section_label("SOURCE CONFIGURATION")
-	_body_box.add_child(sec)
+	_body_box.add_child(_add_section_label("AXIOM CONFIGURATION", COLOR_GOLD))
 
 	var seq_unlocked := true
 	if research_manager != null and not research_manager.sandbox_unlocked:
@@ -320,10 +429,10 @@ func _build_source_editor(src: SourceMachine) -> void:
 	_body_box.add_child(mode_row)
 
 	var const_btn := Button.new()
-	const_btn.text = "Constant Digit"
+	const_btn.text = "Constant Axiom"
 	const_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	const_btn.focus_mode = Control.FOCUS_NONE
-	_style_btn(const_btn, src.mode == "constant", COLOR_CYAN)
+	_style_btn(const_btn, src.mode == "constant", COLOR_GOLD)
 	const_btn.pressed.connect(func():
 		src.set_constant_value(src.constant_value)
 		_rebuild_for_building()
@@ -331,11 +440,11 @@ func _build_source_editor(src: SourceMachine) -> void:
 	mode_row.add_child(const_btn)
 
 	var seq_btn := Button.new()
-	seq_btn.text = "Sequence" if seq_unlocked else "Sequence [Locked]"
+	seq_btn.text = "Series Loom" if seq_unlocked else "Series [Locked]"
 	seq_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	seq_btn.disabled = not seq_unlocked
 	seq_btn.focus_mode = Control.FOCUS_NONE
-	_style_btn(seq_btn, src.mode == "sequence", COLOR_CYAN)
+	_style_btn(seq_btn, src.mode == "sequence", COLOR_GOLD)
 	seq_btn.pressed.connect(func():
 		src.set_sequence_type(src.sequence_type)
 		_rebuild_for_building()
@@ -344,7 +453,7 @@ func _build_source_editor(src: SourceMachine) -> void:
 
 	if src.mode == "constant":
 		var hint := Label.new()
-		hint.text = "Select Output Digit / Constant:"
+		hint.text = "Select Fundamental Constant:"
 		hint.add_theme_font_size_override("font_size", 11)
 		hint.add_theme_color_override("font_color", COLOR_MUTED)
 		_body_box.add_child(hint)
@@ -360,37 +469,37 @@ func _build_source_editor(src: SourceMachine) -> void:
 			if research_manager != null and not research_manager.sandbox_unlocked:
 				unlocked = research_manager.is_digit_unlocked(d)
 			var btn := Button.new()
-			btn.text = str(d)
-			btn.custom_minimum_size = Vector2(68, 32)
+			btn.text = "−1" if d == -1 else str(d)
+			btn.custom_minimum_size = Vector2(72, 32)
 			btn.disabled = not unlocked
 			btn.focus_mode = Control.FOCUS_NONE
-			_style_btn(btn, src.constant_value == d, COLOR_EMERALD)
+			_style_btn(btn, src.constant_value == d, COLOR_GOLD)
 			if unlocked:
 				btn.pressed.connect(func():
 					src.set_constant_value(d)
 					_rebuild_for_building()
 				)
 			else:
-				btn.tooltip_text = "Unlock this digit in the Tech Tree [T]"
+				btn.tooltip_text = "Prove the required Theorem in the Codex [T]"
 			grid.add_child(btn)
 	else:
 		var hint := Label.new()
-		hint.text = "Select Mathematical Sequence:"
+		hint.text = "Select Infinite Progression:"
 		hint.add_theme_font_size_override("font_size", 11)
 		hint.add_theme_color_override("font_color", COLOR_MUTED)
 		_body_box.add_child(hint)
 
 		var seq_labels := {
-			"naturals": "Naturals (1, 2, 3, ...)",
-			"evens": "Evens (2, 4, 6, ...)",
-			"primes": "Primes (2, 3, 5, 7, ...)",
-			"fibonacci": "Fibonacci (1, 1, 2, 3, 5, ...)",
+			"naturals": "ℕ · Naturals (1, 2, 3, …)",
+			"evens": "2n · Evens (2, 4, 6, …)",
+			"primes": "ℙ · Primes (2, 3, 5, 7, …)",
+			"fibonacci": "Fₙ · Fibonacci (1, 1, 2, 3, 5, …)",
 		}
 		for st in SourceMachine.SEQUENCE_TYPES:
 			var btn := Button.new()
 			btn.text = str(seq_labels.get(st, st.capitalize()))
 			btn.focus_mode = Control.FOCUS_NONE
-			_style_btn(btn, src.sequence_type == st, COLOR_EMERALD)
+			_style_btn(btn, src.sequence_type == st, COLOR_GOLD)
 			btn.pressed.connect(func():
 				src.set_sequence_type(st)
 				_rebuild_for_building()
@@ -398,7 +507,7 @@ func _build_source_editor(src: SourceMachine) -> void:
 			_body_box.add_child(btn)
 
 		var reset_btn := Button.new()
-		reset_btn.text = "Reset Sequence Counter"
+		reset_btn.text = "Reset Series Counter"
 		reset_btn.focus_mode = Control.FOCUS_NONE
 		_style_btn(reset_btn, false, COLOR_AMBER)
 		reset_btn.pressed.connect(func():
@@ -409,21 +518,22 @@ func _build_source_editor(src: SourceMachine) -> void:
 
 	_source_last_label = Label.new()
 	_source_last_label.add_theme_font_size_override("font_size", 12)
-	_source_last_label.add_theme_color_override("font_color", COLOR_CYAN)
+	_source_last_label.add_theme_color_override("font_color", COLOR_GOLD)
 	_body_box.add_child(_source_last_label)
 
 
 func _build_operator_editor(op_m: OperatorMachine) -> void:
-	_body_box.add_child(_add_section_label("OPERATOR"))
+	_body_box.add_child(_add_section_label("ALGEBRAIC OPERATOR", COLOR_CYAN))
 
 	var op_lbl := Label.new()
 	op_lbl.text = "Operation: %s" % op_m.op
 	op_lbl.add_theme_font_size_override("font_size", 13)
+	op_lbl.add_theme_color_override("font_color", COLOR_TEXT)
 	_body_box.add_child(op_lbl)
 
 	if op_m.op == "DIV":
 		var mode_lbl := Label.new()
-		mode_lbl.text = "Division Mode:"
+		mode_lbl.text = "Quotient Mode:"
 		mode_lbl.add_theme_font_size_override("font_size", 11)
 		mode_lbl.add_theme_color_override("font_color", COLOR_MUTED)
 		_body_box.add_child(mode_lbl)
@@ -433,10 +543,10 @@ func _build_operator_editor(op_m: OperatorMachine) -> void:
 		_body_box.add_child(row)
 
 		var rat_btn := Button.new()
-		rat_btn.text = "Exact Rational (A/B)"
+		rat_btn.text = "Exact Rational (a/b)"
 		rat_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		rat_btn.focus_mode = Control.FOCUS_NONE
-		_style_btn(rat_btn, op_m.div_mode == "rational", COLOR_EMERALD)
+		_style_btn(rat_btn, op_m.div_mode == "rational", COLOR_MINT)
 		rat_btn.pressed.connect(func():
 			op_m.set_div_mode("rational")
 			_rebuild_for_building()
@@ -444,7 +554,7 @@ func _build_operator_editor(op_m: OperatorMachine) -> void:
 		row.add_child(rat_btn)
 
 		var dm_btn := Button.new()
-		dm_btn.text = "Euclidean DivMod (Q+R)"
+		dm_btn.text = "Euclidean (Q & R)"
 		dm_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		dm_btn.focus_mode = Control.FOCUS_NONE
 		_style_btn(dm_btn, op_m.div_mode == "divmod", COLOR_CYAN)
@@ -461,16 +571,16 @@ func _build_operator_editor(op_m: OperatorMachine) -> void:
 
 
 func _build_routing_editor(rm: RoutingMachine) -> void:
-	_body_box.add_child(_add_section_label("ROUTING: %s" % rm.route_mode))
+	_body_box.add_child(_add_section_label("STREAM ROUTING · %s" % rm.route_mode, COLOR_MINT))
 
 	if rm.route_mode == "SPLITTER":
 		var preset_lbl := Label.new()
-		preset_lbl.text = "Split Mode / Ratio (Port 1 : Port 2):"
+		preset_lbl.text = "Bifurcation Ratio (Out 1 : Out 2):"
 		preset_lbl.add_theme_font_size_override("font_size", 11)
 		preset_lbl.add_theme_color_override("font_color", COLOR_MUTED)
 		_body_box.add_child(preset_lbl)
 
-		var presets := [[1, 1, "1:1 (Round-Robin)"], [2, 1, "2:1"], [3, 1, "3:1"], [1, 2, "1:2"]]
+		var presets := [[1, 1, "1:1 Even"], [2, 1, "2:1"], [3, 1, "3:1"], [1, 2, "1:2"]]
 		var p_row := HBoxContainer.new()
 		p_row.add_theme_constant_override("separation", 4)
 		_body_box.add_child(p_row)
@@ -479,9 +589,10 @@ func _build_routing_editor(rm: RoutingMachine) -> void:
 			var b: int = int(p[1])
 			var btn := Button.new()
 			btn.text = str(p[2])
+			btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 			btn.add_theme_font_size_override("font_size", 11)
 			btn.focus_mode = Control.FOCUS_NONE
-			_style_btn(btn, rm.ratio_a == a and rm.ratio_b == b, COLOR_CYAN)
+			_style_btn(btn, rm.ratio_a == a and rm.ratio_b == b, COLOR_MINT)
 			btn.pressed.connect(func():
 				rm.set_split_ratio(a, b)
 				_rebuild_for_building()
@@ -496,7 +607,7 @@ func _build_routing_editor(rm: RoutingMachine) -> void:
 		spin_a.min_value = 1
 		spin_a.max_value = 16
 		spin_a.value = rm.ratio_a
-		spin_a.prefix = "Out1: "
+		spin_a.prefix = "Out 1: "
 		spin_a.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		spin_row.add_child(spin_a)
 
@@ -504,7 +615,7 @@ func _build_routing_editor(rm: RoutingMachine) -> void:
 		spin_b.min_value = 1
 		spin_b.max_value = 16
 		spin_b.value = rm.ratio_b
-		spin_b.prefix = "Out2: "
+		spin_b.prefix = "Out 2: "
 		spin_b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		spin_row.add_child(spin_b)
 
@@ -513,7 +624,7 @@ func _build_routing_editor(rm: RoutingMachine) -> void:
 
 	elif rm.route_mode == "FILTER":
 		var pred_lbl := Label.new()
-		pred_lbl.text = "Match Predicate (True -> Port T, False -> Port F):"
+		pred_lbl.text = "Predicate Sieve (⊤ True -> Port T, ⊥ False -> Port F):"
 		pred_lbl.add_theme_font_size_override("font_size", 11)
 		pred_lbl.add_theme_color_override("font_color", COLOR_MUTED)
 		_body_box.add_child(pred_lbl)
@@ -533,7 +644,7 @@ func _build_routing_editor(rm: RoutingMachine) -> void:
 		_body_box.add_child(val_row)
 
 		var cmp_lbl := Label.new()
-		cmp_lbl.text = "Compare Value:"
+		cmp_lbl.text = "Threshold:"
 		cmp_lbl.add_theme_font_size_override("font_size", 12)
 		val_row.add_child(cmp_lbl)
 
@@ -542,6 +653,7 @@ func _build_routing_editor(rm: RoutingMachine) -> void:
 		cmp_edit.placeholder_text = "e.g. 10 or 3/4"
 		cmp_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		cmp_edit.editable = not rm.predicate.begins_with("is_")
+		_style_line_edit(cmp_edit, COLOR_MINT)
 		val_row.add_child(cmp_edit)
 
 		pred_opt.item_selected.connect(func(idx: int):
@@ -557,11 +669,11 @@ func _build_routing_editor(rm: RoutingMachine) -> void:
 		var info_lbl := Label.new()
 		match rm.route_mode:
 			"MERGER":
-				info_lbl.text = "Alternates fairly between Input 1 and Input 2."
+				info_lbl.text = "Interleaves Input 1 and Input 2 fairly onto a single stream."
 			"BUFFER":
-				info_lbl.text = "32-item FIFO smoothing tank."
+				info_lbl.text = "32-item FIFO Accumulator Vault for smoothing bursts."
 			"DUPLICATOR":
-				info_lbl.text = "Clones each incoming item to both Output 1 and Output 2."
+				info_lbl.text = "Clones each incoming value identically to both outputs."
 		info_lbl.add_theme_font_size_override("font_size", 12)
 		info_lbl.add_theme_color_override("font_color", COLOR_MUTED)
 		info_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -569,9 +681,10 @@ func _build_routing_editor(rm: RoutingMachine) -> void:
 
 
 func _build_formula_editor(fm: FormulaMachine) -> void:
-	_body_box.add_child(_add_section_label("FORMULA PROGRAM (MK%d)" % fm.tier))
+	var roman: String = str(["", "I", "II", "III"][clampi(fm.tier, 1, 3)])
+	_body_box.add_child(_add_section_label("FORMULA SYNTHESIZER · TIER %s" % roman, COLOR_AMETHYST))
 
-	# Preset selector
+	# Preset recipe selector
 	var reg := _get_registry()
 	var recipes: Array = reg.get_all_recipes() if reg != null else []
 	if not recipes.is_empty():
@@ -580,14 +693,17 @@ func _build_formula_editor(fm: FormulaMachine) -> void:
 		_body_box.add_child(preset_row)
 
 		var p_lbl := Label.new()
-		p_lbl.text = "Preset:"
+		p_lbl.text = "Recipe:"
 		p_lbl.add_theme_font_size_override("font_size", 11)
 		p_lbl.add_theme_color_override("font_color", COLOR_MUTED)
 		preset_row.add_child(p_lbl)
 
 		var preset_opt := OptionButton.new()
 		preset_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		preset_opt.add_item("— Select Recipe —", 0)
+		preset_opt.fit_to_longest_item = false
+		preset_opt.clip_text = true
+		preset_opt.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+		preset_opt.add_item("— Select Preset Formula —", 0)
 		for i in range(recipes.size()):
 			var r = recipes[i]
 			var r_title := str(r.get("title"))
@@ -606,11 +722,12 @@ func _build_formula_editor(fm: FormulaMachine) -> void:
 		)
 		preset_row.add_child(preset_opt)
 
-	# Expression LineEdit
+	# Expression Input Box
 	_formula_edit = LineEdit.new()
 	_formula_edit.text = fm.expression
-	_formula_edit.placeholder_text = "e.g. 2 * a + b"
-	_formula_edit.add_theme_font_size_override("font_size", 14)
+	_formula_edit.placeholder_text = "e.g. sqrt(a^2 + b^2)"
+	_formula_edit.add_theme_font_size_override("font_size", 15)
+	_style_line_edit(_formula_edit, COLOR_AMETHYST)
 	_formula_edit.text_changed.connect(func(new_text: String):
 		fm.compile_expression(new_text)
 		_update_formula_feedback(fm)
@@ -623,17 +740,35 @@ func _build_formula_editor(fm: FormulaMachine) -> void:
 	_formula_caret_label.visible = false
 	_body_box.add_child(_formula_caret_label)
 
+	# Complexity & Cycle meter card
+	var meter_card := PanelContainer.new()
+	meter_card.add_theme_stylebox_override("panel", _make_style(COLOR_RECESSED, COLOR_BORDER, 7, 1, 7))
+	_body_box.add_child(meter_card)
+
+	var meter_vbox := VBoxContainer.new()
+	meter_vbox.add_theme_constant_override("separation", 4)
+	meter_card.add_child(meter_vbox)
+
 	_formula_status_label = Label.new()
 	_formula_status_label.add_theme_font_size_override("font_size", 11)
 	_formula_status_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_body_box.add_child(_formula_status_label)
+	meter_vbox.add_child(_formula_status_label)
 
-	# Variable chips
+	_formula_complexity_bar = ProgressBar.new()
+	_formula_complexity_bar.custom_minimum_size = Vector2(0, 6)
+	_formula_complexity_bar.show_percentage = false
+	var cbg := StyleBoxFlat.new()
+	cbg.bg_color = Color(0.08, 0.12, 0.20, 1.0)
+	cbg.set_corner_radius_all(3)
+	_formula_complexity_bar.add_theme_stylebox_override("background", cbg)
+	meter_vbox.add_child(_formula_complexity_bar)
+
+	# Clickable Variable Pills (a, b, c, d)
 	var var_row := HBoxContainer.new()
-	var_row.add_theme_constant_override("separation", 4)
+	var_row.add_theme_constant_override("separation", 5)
 	_body_box.add_child(var_row)
 	var var_lbl := Label.new()
-	var_lbl.text = "Vars:"
+	var_lbl.text = "Inputs:"
 	var_lbl.add_theme_font_size_override("font_size", 11)
 	var_lbl.add_theme_color_override("font_color", COLOR_MUTED)
 	var_row.add_child(var_lbl)
@@ -643,10 +778,10 @@ func _build_formula_editor(fm: FormulaMachine) -> void:
 		var vname: String = var_names[i]
 		var chip := Button.new()
 		chip.text = vname
-		chip.custom_minimum_size = Vector2(34, 24)
-		chip.add_theme_font_size_override("font_size", 11)
+		chip.custom_minimum_size = Vector2(36, 26)
+		chip.add_theme_font_size_override("font_size", 12)
 		chip.focus_mode = Control.FOCUS_NONE
-		_style_btn(chip, false, COLOR_CYAN)
+		_style_btn(chip, true, COLOR_MINT)
 		chip.pressed.connect(_insert_formula_snippet.bind(fm, vname))
 		var_row.add_child(chip)
 
@@ -668,27 +803,31 @@ func _build_formula_editor(fm: FormulaMachine) -> void:
 		var op_s := String(op_sn)
 		var snippet := (op_s + "(") if (op_s in func_names) else op_s
 		var chip := Button.new()
-		chip.text = op_s
-		chip.custom_minimum_size = Vector2(54, 24)
+		chip.text = str(OP_DISPLAY_LABELS.get(op_s, op_s))
+		chip.tooltip_text = "Insert '%s'" % snippet
+		chip.custom_minimum_size = Vector2(56, 26)
 		chip.add_theme_font_size_override("font_size", 11)
 		chip.focus_mode = Control.FOCUS_NONE
-		_style_btn(chip, false, COLOR_BORDER)
+		var chip_accent := COLOR_GOLD if (op_s == "pi" or op_s == "e") else COLOR_AMETHYST
+		_style_btn(chip, false, chip_accent)
 		chip.pressed.connect(_insert_formula_snippet.bind(fm, snippet))
 		ops_grid.add_child(chip)
 
-	# Live preview panel
+	# Live Evaluation Preview Card
 	var prev_panel := PanelContainer.new()
-	prev_panel.add_theme_stylebox_override("panel", _make_style(COLOR_CARD, COLOR_BORDER, 6, 1, 6))
+	var prev_sb := _make_style(COLOR_CARD, COLOR_AMETHYST, 8, 1, 9)
+	prev_sb.border_width_left = 3
+	prev_panel.add_theme_stylebox_override("panel", prev_sb)
 	_body_box.add_child(prev_panel)
 
 	_formula_preview_label = Label.new()
-	_formula_preview_label.add_theme_font_size_override("font_size", 12)
+	_formula_preview_label.add_theme_font_size_override("font_size", 13)
 	_formula_preview_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	prev_panel.add_child(_formula_preview_label)
 
 	# Error policy toggle
 	var err_lbl := Label.new()
-	err_lbl.text = "Error Policy:"
+	err_lbl.text = "Domain Error Policy:"
 	err_lbl.add_theme_font_size_override("font_size", 11)
 	err_lbl.add_theme_color_override("font_color", COLOR_MUTED)
 	_body_box.add_child(err_lbl)
@@ -698,7 +837,7 @@ func _build_formula_editor(fm: FormulaMachine) -> void:
 	_body_box.add_child(pol_row)
 
 	var emit_btn := Button.new()
-	emit_btn.text = "Emit ERR"
+	emit_btn.text = "Emit ∅ ERR"
 	emit_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	emit_btn.focus_mode = Control.FOCUS_NONE
 	_style_btn(emit_btn, fm.error_policy == FormulaMachine.POLICY_EMIT_ERROR, COLOR_AMBER)
@@ -709,7 +848,7 @@ func _build_formula_editor(fm: FormulaMachine) -> void:
 	pol_row.add_child(emit_btn)
 
 	var halt_btn := Button.new()
-	halt_btn.text = "Halt Machine"
+	halt_btn.text = "Halt Engine"
 	halt_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	halt_btn.focus_mode = Control.FOCUS_NONE
 	_style_btn(halt_btn, fm.error_policy == FormulaMachine.POLICY_HALT, COLOR_RED)
@@ -749,10 +888,16 @@ func _update_formula_feedback(fm: FormulaMachine) -> void:
 	if not is_instance_valid(_formula_status_label):
 		return
 	var prog: FormulaProgram = fm.program
+	var eff_cap := fm.max_complexity
+	if research_manager != null and not research_manager.sandbox_unlocked:
+		var rm_cap := research_manager.get_formula_complexity_cap()
+		if rm_cap > 0:
+			eff_cap = mini(eff_cap, rm_cap)
+
 	if prog == null or not prog.is_valid:
 		var msg := prog.error_message if prog != null else "Invalid expression"
 		var col := prog.error_column if prog != null else -1
-		_formula_status_label.text = "Error (col %d): %s" % [col + 1, msg] if col >= 0 else "Error: %s" % msg
+		_formula_status_label.text = "Syntax Error (col %d): %s" % [col + 1, msg] if col >= 0 else "Syntax Error: %s" % msg
 		_formula_status_label.add_theme_color_override("font_color", COLOR_RED)
 		if is_instance_valid(_formula_caret_label):
 			if col >= 0:
@@ -760,35 +905,42 @@ func _update_formula_feedback(fm: FormulaMachine) -> void:
 				_formula_caret_label.visible = true
 			else:
 				_formula_caret_label.visible = false
+		if is_instance_valid(_formula_complexity_bar):
+			_formula_complexity_bar.max_value = float(maxi(1, eff_cap))
+			_formula_complexity_bar.value = 0.0
 	else:
 		var port_names: Array[String] = []
-		var labels := ["A", "B", "C", "D"]
+		var labels := ["a", "b", "c", "d"]
 		for i in range(4):
 			if (prog.used_vars_mask & (1 << i)) != 0:
 				port_names.append(labels[i])
-		var ports_str := ",".join(port_names) if not port_names.is_empty() else "Const"
-		var eff_cap := fm.max_complexity
-		if research_manager != null and not research_manager.sandbox_unlocked:
-			var rm_cap := research_manager.get_formula_complexity_cap()
-			if rm_cap > 0:
-				eff_cap = mini(eff_cap, rm_cap)
-		_formula_status_label.text = "Complexity %d/%d  •  Cycle %dt  •  Ports: %s" % [
+		var ports_str := ",".join(port_names) if not port_names.is_empty() else "const"
+		_formula_status_label.text = "Complexity %d / %d  ·  Cycle %dt  ·  Ports: %s" % [
 			prog.complexity, eff_cap, fm.get_effective_cycle_ticks(), ports_str
 		]
 		_formula_status_label.add_theme_color_override("font_color", COLOR_EMERALD)
 		if is_instance_valid(_formula_caret_label):
 			_formula_caret_label.visible = false
+		if is_instance_valid(_formula_complexity_bar):
+			_formula_complexity_bar.max_value = float(maxi(1, eff_cap))
+			_formula_complexity_bar.value = float(mini(prog.complexity, eff_cap))
+			var ratio := float(prog.complexity) / float(maxi(1, eff_cap))
+			var fill := StyleBoxFlat.new()
+			fill.set_corner_radius_all(3)
+			fill.bg_color = COLOR_AMBER if ratio > 0.85 else COLOR_AMETHYST
+			_formula_complexity_bar.add_theme_stylebox_override("fill", fill)
 
 	if is_instance_valid(_formula_preview_label):
 		var prev: Dictionary = fm.get_live_preview()
 		if bool(prev.get("valid", false)):
-			var tag := "(buffered)" if bool(prev.get("using_buffered", false)) else "(sample)"
+			var tag := "LIVE BUFFER" if bool(prev.get("using_buffered", false)) else "SAMPLE"
 			var inp := str(prev.get("inputs_text", ""))
 			var res := str(prev.get("result_text", ""))
-			_formula_preview_label.text = "Preview %s:\n%s  →  %s" % [tag, inp if not inp.is_empty() else "const", res]
-			_formula_preview_label.add_theme_color_override("font_color", COLOR_RED if bool(prev.get("is_error", false)) else COLOR_CYAN)
+			var lhs := inp if not inp.is_empty() else "const"
+			_formula_preview_label.text = "[%s]  %s  ⇒  %s" % [tag, lhs, res]
+			_formula_preview_label.add_theme_color_override("font_color", COLOR_RED if bool(prev.get("is_error", false)) else COLOR_GOLD)
 		else:
-			_formula_preview_label.text = "Preview unavailable"
+			_formula_preview_label.text = "Live evaluation unavailable"
 			_formula_preview_label.add_theme_color_override("font_color", COLOR_MUTED)
 
 	if is_instance_valid(_formula_resume_btn):
@@ -796,26 +948,30 @@ func _update_formula_feedback(fm: FormulaMachine) -> void:
 
 
 func _build_core_inspector(_core: CoreBuilding) -> void:
-	_body_box.add_child(_add_section_label("CORE DELIVERY SUMMARY"))
+	_body_box.add_child(_add_section_label("ORIGIN NEXUS ARCHIVE", COLOR_GOLD))
 
 	_core_summary_label = Label.new()
 	_core_summary_label.add_theme_font_size_override("font_size", 12)
-	_core_summary_label.add_theme_color_override("font_color", COLOR_TEXT)
+	_core_summary_label.add_theme_color_override("font_color", COLOR_GOLD)
 	_body_box.add_child(_core_summary_label)
 
 	var inv_hdr := Label.new()
-	inv_hdr.text = "TOP STORED NUMBERS (MAX 12)"
-	inv_hdr.add_theme_font_size_override("font_size", 11)
+	inv_hdr.text = "TOP PROVED QUANTITIES (MAX 12)"
+	inv_hdr.add_theme_font_size_override("font_size", 10)
 	inv_hdr.add_theme_color_override("font_color", COLOR_CYAN)
 	_body_box.add_child(inv_hdr)
 
+	var inv_card := PanelContainer.new()
+	inv_card.add_theme_stylebox_override("panel", _make_style(COLOR_RECESSED, COLOR_BORDER, 7, 1, 7))
+	_body_box.add_child(inv_card)
+
 	_core_inventory_box = VBoxContainer.new()
 	_core_inventory_box.add_theme_constant_override("separation", 3)
-	_body_box.add_child(_core_inventory_box)
+	inv_card.add_child(_core_inventory_box)
 
 	_body_box.add_child(HSeparator.new())
 	var tips := Label.new()
-	tips.text = "Spot Market Tips:\n• Primes pay 1.5× • Fractions 1.35× • Squares 1.25×\n• Higher formula complexity boosts sale price\n• Spamming 1 value triggers 60s oversupply decay\n• Delivering ERR items incurs -$2 disposal fee"
+	tips.text = "Proof Valuation Ledger:\n• Primes (ℙ) yield 1.5× · Rationals (ℚ) 1.35× · Squares 1.25×\n• Higher formula complexity multiplies Proof yield\n• Flooding 1 value triggers 60s market saturation\n• Delivering ∅ ERR incurs −◈ 2 disposal fee"
 	tips.add_theme_font_size_override("font_size", 11)
 	tips.add_theme_color_override("font_color", COLOR_MUTED)
 	tips.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -833,30 +989,28 @@ func _update_live_telemetry() -> void:
 	match st:
 		BuildingBase.Status.RUNNING:
 			st_col = COLOR_EMERALD
-			st_text = "RUNNING"
+			st_text = "FLOWING"
 		BuildingBase.Status.STARVED:
 			st_col = COLOR_AMBER
-			st_text = "STARVED"
+			st_text = "AWAITING INPUT"
 		BuildingBase.Status.BLOCKED:
 			st_col = COLOR_ORANGE
-			st_text = "BLOCKED"
+			st_text = "CONDUIT FULL"
 		BuildingBase.Status.ERROR:
 			st_col = COLOR_RED
-			st_text = "ERROR"
+			st_text = "DOMAIN ERROR"
 
 	_status_label.text = st_text
 	_status_label.add_theme_color_override("font_color", st_col)
-	_status_pill.add_theme_stylebox_override("panel", _make_style(st_col.darkened(0.75), st_col, 10, 1, 4))
+	_status_pill.add_theme_stylebox_override("panel", _make_style(st_col.darkened(0.76), st_col, 8, 1, 4))
 	_status_msg_label.text = str(info.get("status_message", ""))
 
 	var cu_draw := float(info.get("compute_draw", 0.0))
 	var cu_bonus := float(info.get("compute_bonus", 0.0))
-	var cu_str := "+%.0f CU" % cu_bonus if cu_bonus > 0.0 else "%.1f CU" % cu_draw
-	_stats_label.text = "In: %.1f/s  •  Out: %.1f/s  •  %s" % [
-		float(info.get("items_in_s", 0.0)),
-		float(info.get("items_out_s", 0.0)),
-		cu_str,
-	]
+	var flux_str := "+%.0f Φ" % cu_bonus if cu_bonus > 0.0 else "Φ %.1f" % cu_draw
+	_in_stat_label.text = "In %.1f/s" % float(info.get("items_in_s", 0.0))
+	_out_stat_label.text = "Out %.1f/s" % float(info.get("items_out_s", 0.0))
+	_flux_stat_label.text = flux_str
 
 	if is_instance_valid(_ports_summary_label):
 		var lines: Array[String] = []
@@ -869,8 +1023,9 @@ func _update_live_telemetry() -> void:
 			if lbl.is_empty():
 				lbl = str(p.get("port_id", ""))
 			var front := str(p.get("front", ""))
-			var front_s := " [%s]" % front if not front.is_empty() else ""
-			lines.append("%s %s: %d/%d%s" % [role.left(3), lbl, int(p.get("buffered", 0)), int(p.get("max_buffer", 4)), front_s])
+			var front_s := "  [%s]" % front if not front.is_empty() else ""
+			var role_tag := "IN " if role.begins_with("IN") else "OUT"
+			lines.append("%s %s: %d/%d%s" % [role_tag, lbl, int(p.get("buffered", 0)), int(p.get("max_buffer", 4)), front_s])
 		_ports_summary_label.text = "\n".join(lines)
 
 	if selected_building is FormulaMachine:
@@ -882,14 +1037,14 @@ func _update_live_telemetry() -> void:
 		_operator_last_label.text = "Last output: %s" % (lr if not lr.is_empty() else "—")
 	elif selected_building is TurretMachine and is_instance_valid(_turret_stats_label):
 		var tm := selected_building as TurretMachine
-		_turret_stats_label.text = "Defense Mode: %s\nAmmo: %d\nDamage Buff: +%.1f\nFire Rate Buff: +%.2fs\nRange: %.0f px" % [
-			"ACTIVE" if tm.defense_mode_enabled else "OFF",
+		_turret_stats_label.text = "Sentinels Mode: %s\nCharge: %d\nImpulse Buff: +%.1f\nCadence Buff: +%.2fs\nRadius: %.0f px" % [
+			"ACTIVE" if tm.defense_mode_enabled else "STANDBY",
 			tm.ammo, tm.damage_buff, tm.fire_rate_buff, tm.attack_range
 		]
 	elif selected_building is CoreBuilding and is_instance_valid(_core_summary_label):
 		var core := selected_building as CoreBuilding
 		var cred := economy_manager.credits if economy_manager != null else 0.0
-		_core_summary_label.text = "Total Delivered: %d  •  Credits: $%.1f" % [core.total_delivered, cred]
+		_core_summary_label.text = "Delivered: %d  ·  Proofs: ◈ %.1f" % [core.total_delivered, cred]
 		_refresh_core_inventory(core)
 
 
@@ -902,7 +1057,7 @@ func _refresh_core_inventory(core: CoreBuilding) -> void:
 	var inv: Dictionary = economy_manager.core_inventory if economy_manager != null else core.local_inventory
 	if inv.is_empty():
 		var empty_lbl := Label.new()
-		empty_lbl.text = "No numbers delivered yet."
+		empty_lbl.text = "No numbers delivered to the Origin Nexus yet."
 		empty_lbl.add_theme_font_size_override("font_size", 11)
 		empty_lbl.add_theme_color_override("font_color", COLOR_MUTED)
 		_core_inventory_box.add_child(empty_lbl)
@@ -931,11 +1086,11 @@ func _refresh_core_inventory(core: CoreBuilding) -> void:
 		_core_inventory_box.add_child(row)
 
 
-func _add_section_label(text: String) -> Label:
+func _add_section_label(text: String, col: Color = COLOR_CYAN) -> Label:
 	var lbl := Label.new()
 	lbl.text = text
-	lbl.add_theme_font_size_override("font_size", 11)
-	lbl.add_theme_color_override("font_color", COLOR_CYAN)
+	lbl.add_theme_font_size_override("font_size", 10)
+	lbl.add_theme_color_override("font_color", col)
 	return lbl
 
 
@@ -949,15 +1104,31 @@ func _make_style(bg: Color, border: Color, radius: int, bw: int, pad: int) -> St
 	return sb
 
 
+func _style_line_edit(le: LineEdit, focus_accent: Color) -> void:
+	var norm := _make_style(COLOR_RECESSED, COLOR_BORDER, 7, 1, 7)
+	var foc := _make_style(COLOR_RECESSED, focus_accent, 7, 2, 7)
+	le.add_theme_stylebox_override("normal", norm)
+	le.add_theme_stylebox_override("focus", foc)
+	le.add_theme_color_override("font_color", COLOR_TEXT)
+	le.add_theme_color_override("font_placeholder_color", COLOR_MUTED)
+	le.add_theme_color_override("caret_color", focus_accent)
+
+
 func _style_btn(btn: Button, active: bool = false, accent: Color = COLOR_CYAN) -> void:
-	var bg := Color(0.11, 0.28, 0.36) if active else COLOR_CARD
+	var active_bg := Color(
+		lerpf(COLOR_CARD.r, accent.r, 0.22),
+		lerpf(COLOR_CARD.g, accent.g, 0.22),
+		lerpf(COLOR_CARD.b, accent.b, 0.22),
+		0.98
+	)
+	var bg := active_bg if active else COLOR_CARD
 	var border := accent if active else COLOR_BORDER
-	btn.add_theme_stylebox_override("normal", _make_style(bg, border, 5, 2 if active else 1, 5))
-	btn.add_theme_stylebox_override("hover", _make_style(bg.lightened(0.08), accent, 5, 2 if active else 1, 5))
-	btn.add_theme_stylebox_override("pressed", _make_style(bg.darkened(0.15), accent, 5, 2, 5))
-	btn.add_theme_stylebox_override("disabled", _make_style(Color(0.09, 0.10, 0.13, 0.7), Color(0.20, 0.22, 0.26, 0.5), 5, 1, 5))
+	btn.add_theme_stylebox_override("normal", _make_style(bg, border, 7, 2 if active else 1, 6))
+	btn.add_theme_stylebox_override("hover", _make_style(bg.lightened(0.08), accent, 7, 2 if active else 1, 6))
+	btn.add_theme_stylebox_override("pressed", _make_style(bg.darkened(0.15), accent, 7, 2, 6))
+	btn.add_theme_stylebox_override("disabled", _make_style(Color(0.047, 0.071, 0.118, 0.75), Color(0.14, 0.18, 0.26, 0.5), 7, 1, 6))
 	btn.add_theme_color_override("font_color", COLOR_TEXT)
-	btn.add_theme_color_override("font_disabled_color", Color(0.45, 0.48, 0.54))
+	btn.add_theme_color_override("font_disabled_color", Color(0.40, 0.45, 0.55))
 
 
 func _on_building_selected(building: Node) -> void:

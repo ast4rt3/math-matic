@@ -130,6 +130,7 @@ func _shoot() -> void:
 		return
 	ammo -= 1
 	_time_since_last_shot = 0.0
+	trigger_emit_flash(1.2)
 
 	var bullet := _bullet_scene.instantiate()
 	var dir_vec := Vector2.RIGHT.rotated(_barrel_angle)
@@ -151,23 +152,82 @@ func _shoot() -> void:
 		bullet.queue_free()
 
 
+func _is_visually_active() -> bool:
+	return defense_mode_enabled or super._is_visually_active()
+
+
+func _draw_machine_interior(well_rect: Rect2, accent: Color, font: Font) -> void:
+	var c := well_rect.get_center()
+	var flash := clampf(_emit_flash, 0.0, 1.0)
+	var compass_r := 19.5
+	var active_alpha := 0.85 if defense_mode_enabled else 0.42
+
+	# Circular vector compass basin
+	draw_circle(c, compass_r, ThemePal.SOCKET_WELL)
+	draw_arc(c, compass_r, 0.0, TAU, 48, Color(accent.r, accent.g, accent.b, 0.45 * active_alpha + 0.30 * flash), 1.15, true)
+	draw_arc(c, 12.5, 0.0, TAU, 32, Color(accent.r, accent.g, accent.b, 0.16 * active_alpha), 0.85, true)
+
+	# 16 compass degree ticks + subtle crosshairs
+	for i in range(16):
+		var a := float(i) * (TAU / 16.0)
+		var dir := Vector2(cos(a), sin(a))
+		var is_card := (i % 4 == 0)
+		var inner_r := compass_r - (3.4 if is_card else 1.7)
+		var t_col := Color(accent.r, accent.g, accent.b, (0.62 if is_card else 0.30) * active_alpha)
+		draw_line(c + dir * inner_r, c + dir * compass_r, t_col, 0.95)
+
+	# Rotating vector scan arc when Defense Mode is active
+	if defense_mode_enabled:
+		var scan_a := _anim_phase * 1.45
+		draw_arc(c, 16.2, scan_a, scan_a + 0.95, 16, Color(accent.r, accent.g, accent.b, 0.34), 1.8, true)
+
+	# Rotating directional vector rail emitter / barrel
+	var b_dir := Vector2.RIGHT.rotated(_barrel_angle)
+	var b_perp := Vector2(-b_dir.y, b_dir.x)
+	var rail_col := ThemePal.BORDER_HIGHLIGHT.lerp(accent, 0.35 + 0.40 * flash)
+	var needle_col := accent.lightened(0.15 + 0.45 * flash)
+
+	# Twin sleek guide rails
+	draw_line(c + b_perp * 2.4 + b_dir * 4.0, c + b_perp * 2.1 + b_dir * 19.5, rail_col, 1.3)
+	draw_line(c - b_perp * 2.4 + b_dir * 4.0, c - b_perp * 2.1 + b_dir * 19.5, rail_col, 1.3)
+	# Luminous central vector impulse needle + arrowhead
+	draw_line(c + b_dir * 3.0, c + b_dir * 22.5, Color(needle_col.r, needle_col.g, needle_col.b, 0.28 + 0.35 * flash), 4.2)
+	draw_line(c + b_dir * 3.0, c + b_dir * 22.5, needle_col, 1.8)
+	var tip := c + b_dir * 24.5
+	var base := c + b_dir * 19.5
+	var head := PackedVector2Array([
+		tip,
+		base + b_perp * 3.0,
+		base - b_perp * 3.0,
+	])
+	draw_colored_polygon(head, needle_col.lightened(0.25))
+
+	# Central beveled pivot hub
+	draw_circle(c, 7.2, ThemePal.CHASSIS_DARK)
+	draw_arc(c, 7.2, 0.0, TAU, 24, Color(accent.r, accent.g, accent.b, 0.78), 1.2, true)
+	draw_circle(c, 3.0, needle_col)
+	draw_circle(c, 1.2, ThemePal.TEXT_PRIMARY)
+
+	# Compact ammo readout at bottom of well
+	if font != null:
+		var lbl := "A:%d" % ammo
+		var lbl_col := ThemePal.TEXT_PRIMARY if ammo > 0 else ThemePal.TEXT_MUTED
+		_draw_centered_text(font, Vector2(c.x, well_rect.end.y - 4.2), lbl, 7, lbl_col, true)
+
+
 func _draw() -> void:
 	super._draw()
 	if selected:
-		draw_arc(Vector2.ZERO, attack_range, 0.0, TAU, 64, Color(0.92, 0.30, 0.34, 0.35), 1.5)
-	# Turret barrel
-	var dir := Vector2.RIGHT.rotated(_barrel_angle)
-	draw_circle(Vector2.ZERO, 10.0, Color(0.24, 0.26, 0.32))
-	draw_line(Vector2.ZERO, dir * 24.0, Color(0.92, 0.34, 0.38), 5.0)
-	draw_circle(Vector2.ZERO, 5.0, Color(0.92, 0.34, 0.38))
+		var rng_col := Color(ThemePal.ACCENT_DEFENSE.r, ThemePal.ACCENT_DEFENSE.g, ThemePal.ACCENT_DEFENSE.b, 0.38)
+		draw_arc(Vector2.ZERO, attack_range, 0.0, TAU, 96, rng_col, 1.5, true)
 
 
 func _get_display_symbol() -> String:
-	return "TUR"
+	return "VEC"
 
 
 func _get_display_subtitle() -> String:
-	return "AMMO:%d" % ammo
+	return "A:%d" % ammo
 
 
 func serialize_state() -> Dictionary:

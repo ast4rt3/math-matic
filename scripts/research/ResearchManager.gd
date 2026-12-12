@@ -451,8 +451,8 @@ static func build_default_tech_tree() -> Array[_TechNode]:
 	# Tier 0
 	nodes.append(_make_tech(
 		&"t0_basics",
-		"Foundations",
-		"Basic digit extraction, addition, Core delivery, and Wire Mk1.",
+		"Axioms of Unity",
+		"Establish the Origin Nexus, Axiom Wells, Sum Foundries, and Mk I Conduits.",
 		0, Vector2(0, 1),
 		[], 0.0, [],
 		[&"mine_1", &"adder", &"core", &"wire_mk1"],
@@ -464,11 +464,11 @@ static func build_default_tech_tree() -> Array[_TechNode]:
 	# Tier 1
 	nodes.append(_make_tech(
 		&"t1_sub_neg",
-		"Subtraction & Negatives",
-		"Unlock Subtractor, Negator, digits 0 & 2, and '-' operator.",
+		"The Signed Real Line",
+		"Extend production below zero with Difference Mills, Sign Inverters, and digits 0 & 2.",
 		1, Vector2(1, 0),
 		[&"t0_basics"], 25.0,
-		[{"matcher": "exact", "target": "2", "count": 30, "label": "2"}],
+		[{"matcher": "exact", "target": "2", "count": 30, "label": "Value 2"}],
 		[&"subtractor", &"negator"],
 		[&"-"],
 		[0, 2],
@@ -476,11 +476,11 @@ static func build_default_tech_tree() -> Array[_TechNode]:
 	))
 	nodes.append(_make_tech(
 		&"t1_multiply",
-		"Multiplication",
-		"Unlock Multiplier, digit 3, and '*' operator.",
+		"Multiplicative Scaling",
+		"Unlocks Product Forges and digit 3 for rapid composite synthesis.",
 		1, Vector2(1, 1),
 		[&"t0_basics"], 40.0,
-		[{"matcher": "exact", "target": "4", "count": 40, "label": "4"}],
+		[{"matcher": "exact", "target": "4", "count": 40, "label": "Value 4"}],
 		[&"multiplier"],
 		[&"*"],
 		[3],
@@ -488,11 +488,11 @@ static func build_default_tech_tree() -> Array[_TechNode]:
 	))
 	nodes.append(_make_tech(
 		&"t1_logistics",
-		"Flow Logistics",
-		"Unlock Splitter, Merger, and non-mixing Wire Crossings.",
+		"Stream Topology",
+		"Route multi-lane numeric flows with Bifurcators, Confluence Nodes, and Orthogonal Bridges.",
 		1, Vector2(1, 2),
 		[&"t0_basics"], 35.0,
-		[{"matcher": "exact", "target": "3", "count": 50, "label": "3"}],
+		[{"matcher": "exact", "target": "3", "count": 50, "label": "Value 3"}],
 		[&"splitter", &"merger", &"crossing"],
 		[],
 		[],
@@ -502,11 +502,11 @@ static func build_default_tech_tree() -> Array[_TechNode]:
 	# Tier 2
 	nodes.append(_make_tech(
 		&"t2_division",
-		"Division & Fractions",
-		"Unlock exact Rational Divider, Modulo, and '/' & '%' operators.",
+		"Rational Fields (ℚ)",
+		"Unlock Quotient Presses and Congruence Gates to craft exact fractions and residues.",
 		2, Vector2(2, 0),
 		[&"t1_sub_neg", &"t1_multiply"], 120.0,
-		[{"matcher": "exact", "target": "12", "count": 60, "label": "12"}],
+		[{"matcher": "exact", "target": "12", "count": 60, "label": "Value 12"}],
 		[&"divider", &"modulo"],
 		[&"/", &"%"],
 		[],
@@ -514,11 +514,11 @@ static func build_default_tech_tree() -> Array[_TechNode]:
 	))
 	nodes.append(_make_tech(
 		&"t2_logic",
-		"Number Logic",
-		"Unlock Filter/Comparator, Buffer, and comparison operators.",
+		"Boolean Predicates",
+		"Separate numbers by mathematical truth with Predicate Sieves and Accumulator Vaults.",
 		2, Vector2(2, 1),
 		[&"t1_sub_neg", &"t1_logistics"], 140.0,
-		[{"matcher": "exact", "target": "7", "count": 50, "label": "7"}],
+		[{"matcher": "exact", "target": "7", "count": 50, "label": "Value 7"}],
 		[&"filter", &"buffer"],
 		[&"==", &"!=", &"<", &"<=", &">", &">="],
 		[],
@@ -526,11 +526,11 @@ static func build_default_tech_tree() -> Array[_TechNode]:
 	))
 	nodes.append(_make_tech(
 		&"t2_formula_1",
-		"Formula Foundry I",
-		"Unlock programmable Formula Machine Mk1 (a, b; complexity cap 6).",
+		"Symbolic Synthesis I",
+		"Unlock the Algebraic Bench f(a, b) to compile custom two-variable arithmetic expressions.",
 		2, Vector2(2, 2),
 		[&"t1_multiply", &"t1_logistics"], 200.0,
-		[{"matcher": "exact", "target": "15", "count": 80, "label": "15"}],
+		[{"matcher": "exact", "target": "15", "count": 80, "label": "Value 15"}],
 		[&"formula_mk1"],
 		[],
 		[],
@@ -538,11 +538,11 @@ static func build_default_tech_tree() -> Array[_TechNode]:
 	))
 	nodes.append(_make_tech(
 		&"t2_conduits",
-		"High-Speed Conduits",
-		"Unlock Wire Mk2, digits 4-9, +25% wire speed, and +30 Compute.",
+		"Harmonic Conduits",
+		"Unlock Gilded Mk II Conduits, full decimal axioms (4–9), +25% conduit flow, and +30 Φ Logic Flux.",
 		2, Vector2(2, 3),
 		[&"t1_logistics"], 180.0,
-		[{"matcher": "exact", "target": "6", "count": 100, "label": "6"}],
+		[{"matcher": "exact", "target": "6", "count": 100, "label": "Value 6"}],
 		[&"wire_mk2"],
 		[],
 		[4, 5, 6, 7, 8, 9],
@@ -552,11 +552,11 @@ static func build_default_tech_tree() -> Array[_TechNode]:
 	# Tier 3
 	nodes.append(_make_tech(
 		&"t3_sequences",
-		"Sequence Generators",
-		"Unlock Sequence Generator (Naturals, Evens, Primes, Fibonacci) and -1 source.",
+		"Infinite Progressions",
+		"Unlock the Series Loom (ℕ, 2n, ℙ, Fibonacci) and the negative unit axiom (−1).",
 		3, Vector2(3, 0),
 		[&"t2_logic"], 350.0,
-		[{"matcher": "prime_gt", "min": 10, "count": 40, "label": "Prime > 10"}],
+		[{"matcher": "prime_gt", "min": 10, "count": 40, "label": "Prime ℙ > 10"}],
 		[&"seq_generator"],
 		[],
 		[-1],
@@ -564,11 +564,11 @@ static func build_default_tech_tree() -> Array[_TechNode]:
 	))
 	nodes.append(_make_tech(
 		&"t3_powers",
-		"Powers & Number Theory",
-		"Unlock Power, Root, GCD machines and advanced arithmetic functions.",
+		"Powers & Radicals",
+		"Unlock Power Spires, Radical Extractors, Euclidean Sifters, and advanced algebraic functions.",
 		3, Vector2(3, 1),
 		[&"t2_division"], 400.0,
-		[{"matcher": "exact", "target": "64", "count": 80, "label": "64"}],
+		[{"matcher": "exact", "target": "64", "count": 80, "label": "Value 64"}],
 		[&"power_op", &"root_op", &"gcd_op"],
 		[&"^", &"sqrt", &"abs", &"floor", &"ceil", &"round", &"min", &"max", &"gcd", &"lcm"],
 		[],
@@ -576,11 +576,11 @@ static func build_default_tech_tree() -> Array[_TechNode]:
 	))
 	nodes.append(_make_tech(
 		&"t3_formula_2",
-		"Formula Foundry II",
-		"Unlock Formula Machine Mk2 (a, b, c; complexity cap 14) and +50 Compute.",
+		"Symbolic Synthesis II",
+		"Unlock the Calculus Foundry f(a, b, c), complexity cap 14, and +50 Φ Logic Flux.",
 		3, Vector2(3, 2),
 		[&"t2_division", &"t2_formula_1"], 500.0,
-		[{"matcher": "rational", "count": 50, "label": "Any Fraction"}],
+		[{"matcher": "rational", "count": 50, "label": "Fraction ∈ ℚ"}],
 		[&"formula_mk2"],
 		[],
 		[],
@@ -588,8 +588,8 @@ static func build_default_tech_tree() -> Array[_TechNode]:
 	))
 	nodes.append(_make_tech(
 		&"t3_exchange",
-		"Math Exchange",
-		"Unlock Standing Orders, +1 Contract Slot, +25% Market Prices, and Compute Generator.",
+		"The Proof Exchange",
+		"Unlock Standing Proofs (immune to saturation), Flux Resonators (+40 Φ), +1 Commission slot, and +25% Proof valuation.",
 		3, Vector2(3, 3),
 		[&"t2_conduits"], 600.0,
 		[],
@@ -602,11 +602,11 @@ static func build_default_tech_tree() -> Array[_TechNode]:
 	# Tier 4
 	nodes.append(_make_tech(
 		&"t4_formula_3",
-		"Formula Lab Mk3",
-		"Unlock Formula Machine Mk3 (a-d; complexity cap 30), transcendental/conditional ops, and +100 Compute.",
+		"The Analytical Engine",
+		"Master-tier f(a..d) synthesizer with trigonometry, logarithms, π, e, conditionals, and +100 Φ.",
 		4, Vector2(4, 1),
 		[&"t3_powers", &"t3_formula_2"], 1200.0,
-		[{"matcher": "prime_gt", "min": 50, "count": 60, "label": "Prime > 50"}],
+		[{"matcher": "prime_gt", "min": 50, "count": 60, "label": "Prime ℙ > 50"}],
 		[&"formula_mk3"],
 		[&"log", &"ln", &"exp", &"sin", &"cos", &"pow", &"if", &"pi", &"e"],
 		[],
@@ -614,11 +614,11 @@ static func build_default_tech_tree() -> Array[_TechNode]:
 	))
 	nodes.append(_make_tech(
 		&"t4_quantum_bus",
-		"Quantum Bus",
-		"Unlock Wire Mk3, Duplicator, and 1.5x wire speed boost.",
+		"Prismatic Buses",
+		"Unlock Prismatic Mk III Conduits, Identity Mirrors, and +50% global conduit flow.",
 		4, Vector2(4, 2),
 		[&"t3_formula_2", &"t3_exchange"], 1500.0,
-		[{"matcher": "exact", "target": "100", "count": 120, "label": "100"}],
+		[{"matcher": "exact", "target": "100", "count": 120, "label": "Value 100"}],
 		[&"wire_mk3", &"duplicator"],
 		[],
 		[],
@@ -626,11 +626,11 @@ static func build_default_tech_tree() -> Array[_TechNode]:
 	))
 	nodes.append(_make_tech(
 		&"t4_defense",
-		"Ballistic Math Defense",
-		"Unlock Math Turret for optional Defense Mode encounters.",
+		"Vector Ballistics",
+		"Unlock Vector Sentinels for workshops running with Defense Mode enabled.",
 		4, Vector2(4, 3),
 		[&"t2_logic"], 250.0,
-		[{"matcher": "exact", "target": "10", "count": 40, "label": "10"}],
+		[{"matcher": "exact", "target": "10", "count": 40, "label": "Value 10"}],
 		[&"turret"],
 		[],
 		[],
