@@ -6,6 +6,7 @@
 #include <godot_cpp/variant/array.hpp>
 #include <godot_cpp/variant/color.hpp>
 #include <godot_cpp/variant/dictionary.hpp>
+#include <godot_cpp/variant/packed_color_array.hpp>
 #include <godot_cpp/variant/packed_vector2_array.hpp>
 #include <godot_cpp/variant/string.hpp>
 #include <godot_cpp/variant/transform2d.hpp>
@@ -20,6 +21,7 @@
 #include <limits>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 #ifdef ERROR
@@ -172,6 +174,17 @@ struct WireItem {
 	float progress = 0.0f; // 0.0 .. 1.0 in tile units
 	Vector2i move_dir = Vector2i(1, 0);
 	MathValuePOD value;
+	String cached_label;
+	String cached_label_short;
+	bool cached_is_prime = false;
+	bool label_dirty = true;
+};
+
+struct PendingDelivery {
+	int64_t building_id = 0;
+	int32_t port_idx = 0;
+	MathValuePOD value;
+	Vector2i tile;
 };
 
 struct PortBinding {
@@ -206,8 +219,9 @@ struct WireCell {
 	uint64_t tp_last_bucket = 0;
 	uint16_t tp_buckets[8] = {};
 
-	// Geometry cache (CLASSIC)
+	// Geometry cache (CLASSIC & JUNCTION)
 	Vector2i cache_in_dir = Vector2i(1, 0);
+	uint8_t cache_in_mask = 0; // Bitmask of WIRE_DIRS feeding into a JUNCTION
 	PackedVector2Array cache_pts;
 	Vector2 cache_p0;
 	Vector2 cache_p1;
@@ -254,14 +268,19 @@ private:
 
 	std::unordered_map<Vector2i, WireCell, Vector2iHash> wire_grid;
 	std::unordered_set<Vector2i, Vector2iHash> active_wires;
-	std::unordered_map<Vector2i, std::vector<Vector2i>, Vector2iHash> chunks;
+	std::unordered_map<Vector2i, std::vector<Vector2i>, Vector2iHash> chunk_map;
 
 	std::unordered_map<Vector2i, std::vector<PortBinding>, Vector2iHash> port_bindings;
 	std::unordered_map<int64_t, std::vector<Vector2i>> building_port_tiles;
-	Array pending_deliveries;
+	std::vector<PendingDelivery> pending_deliveries;
+
+	// Deterministic simulation scratch & dirty tracking
+	std::vector<Vector2i> _sim_order;
+	bool _active_order_dirty = true;
 
 	// Simulation & visual state
 	double anim_time = 0.0;
+	double last_proc_anim_time = -1.0;
 	uint64_t sim_tp_bucket = 0;
 	bool visual_dirty = false;
 	Transform2D last_canvas_transform;
@@ -277,13 +296,45 @@ private:
 	int preview_wire_type = WIRE_CLASSIC;
 
 	// Cached drawing resources & zero-allocation draw scratch buffers
+	struct DeferredLabel {
+		Vector2 pos;
+		float box_w = 0.0f;
+		const String *text = nullptr;
+		Color color;
+	};
+
 	Ref<Font> cached_font;
+	String cached_empty_set_str;
 	bool font_checked = false;
 	bool font_has_empty_set = false;
 	PackedVector2Array scratch_classic_batches[3];
 	PackedVector2Array scratch_chevron_batches[3];
 	PackedVector2Array scratch_pill_pts;
 	PackedVector2Array scratch_chevron_pts;
+	PackedVector2Array scratch_junc_arm_pts;
+	PackedColorArray scratch_junc_arm_aura_cols;
+	PackedColorArray scratch_junc_arm_core_cols;
+	PackedVector2Array scratch_junc_chev_pts;
+	PackedColorArray scratch_junc_chev_cols;
+	PackedVector2Array scratch_cross_h_pts;
+	PackedColorArray scratch_cross_h_aura_cols;
+	PackedColorArray scratch_cross_h_core_cols;
+	PackedVector2Array scratch_cross_tick_pts;
+	PackedColorArray scratch_cross_tick_cols;
+	PackedVector2Array scratch_cross_sh_outer_pts;
+	PackedVector2Array scratch_cross_sh_inner_pts;
+	PackedVector2Array scratch_cross_v_pts;
+	PackedColorArray scratch_cross_v_aura_cols;
+	PackedColorArray scratch_cross_v_core_cols;
+	PackedColorArray scratch_cross_v_spec_cols;
+	PackedVector2Array scratch_cross_rail_pts;
+	PackedVector2Array scratch_cross_rivet_pts;
+	PackedVector2Array scratch_item_prime_pts;
+	PackedVector2Array scratch_item_rim_pts;
+	PackedColorArray scratch_item_rim_cols;
+	PackedVector2Array scratch_item_fill_pts;
+	PackedColorArray scratch_item_fill_cols;
+	std::vector<DeferredLabel> scratch_item_labels;
 	std::vector<const WireCell *> scratch_visible_cells;
 	std::vector<const WireCell *> scratch_classic_cells[3];
 	std::vector<const WireCell *> scratch_junctions;
@@ -299,6 +350,7 @@ private:
 	static Vector2i tile_to_chunk(Vector2i tile) noexcept;
 	static bool is_prime_i64(int64_t n) noexcept;
 	static String format_value_short(const MathValuePOD &v, int max_chars);
+	static void populate_item_cache(WireItem &itm);
 	static Color tier_fill_color(uint8_t tier) noexcept;
 	static Color tier_outline_color(uint8_t tier) noexcept;
 	static Color tier_pulse_color(uint8_t tier) noexcept;
@@ -306,6 +358,11 @@ private:
 
 	void chunk_insert(Vector2i tile);
 	void chunk_remove(Vector2i tile);
+
+	void mark_wire_active(Vector2i tile);
+	void unmark_wire_active(Vector2i tile);
+	void clear_active_wires();
+	void refresh_sim_order();
 
 	void advance_cell_tp_buckets(WireCell &cell, uint64_t current_bucket) noexcept;
 	void record_cell_throughput(WireCell &cell) noexcept;
@@ -315,14 +372,14 @@ private:
 	void notify_grid_changed(Vector2i t);
 	static PackedVector2Array get_bezier_points(Vector2 p0, Vector2 p1, Vector2 p2, int segments);
 
-	bool accept_item_internal(Vector2i tile, Vector2i from_dir, const MathValuePOD &val, float initial_progress);
-	bool try_deliver_or_transfer(Vector2i next_t, Vector2i move_dir, const MathValuePOD &val, double rem_time);
+	bool accept_item_internal(Vector2i tile, Vector2i from_dir, WireItem &src_item, float initial_progress);
+	bool try_deliver_or_transfer(Vector2i next_t, Vector2i move_dir, WireItem &src_item, double rem_time);
 	bool push_items_for_cell(Vector2i tile);
 	void sync_active_flag(const WireCell &cell);
 
 	void draw_chevron(Vector2 pos, float angle, float half_len, Color color, float width);
 	void draw_pill(Vector2 center, float w, float h, Color color);
-	void draw_math_item(Vector2 pos, const MathValuePOD &val, float zoom);
+	void draw_math_item_full(Vector2 pos, const WireItem &item, float cached_ascent);
 	void draw_wire_preview(Vector2i p, Vector2i in_dir, Vector2i out_dir);
 
 	void mark_dirty();

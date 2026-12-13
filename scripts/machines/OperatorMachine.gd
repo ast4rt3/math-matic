@@ -4,6 +4,23 @@ class_name OperatorMachine
 var op: String = "ADD" # ADD, SUB, NEG, MUL, DIV, MOD, POW, SQRT, GCD
 var div_mode: String = "rational" # "rational" | "divmod"
 var last_result_str: String = ""
+var _cached_dial_ticks: PackedVector2Array = PackedVector2Array()
+
+
+func _on_setup() -> void:
+	_rebuild_dial_ticks(_cached_well_rect)
+
+
+func _rebuild_dial_ticks(well_rect: Rect2) -> void:
+	var c := well_rect.get_center()
+	var dial_r := minf(well_rect.size.x, well_rect.size.y) * 0.34
+	var inner_r := dial_r - 1.5
+	_cached_dial_ticks = PackedVector2Array([
+		c + Vector2(inner_r, 0.0), c + Vector2(dial_r, 0.0),
+		c + Vector2(0.0, inner_r), c + Vector2(0.0, dial_r),
+		c + Vector2(-inner_r, 0.0), c + Vector2(-dial_r, 0.0),
+		c + Vector2(0.0, -inner_r), c + Vector2(0.0, -dial_r),
+	])
 
 
 func apply_config(cfg: Dictionary) -> void:
@@ -71,7 +88,7 @@ func _on_sim_tick(_tick: int, efficiency: float) -> void:
 		last_result_str = res.display_short(6)
 		if res.is_error():
 			status = Status.ERROR
-			status_message = ThemePal.format_error_hiccup(res, ThemePal.is_nerdy_mode(self))
+			status_message = ThemePal.format_error_hiccup(res, BuildingBase.cached_nerdy_mode)
 		push_output_at_port(out_ports[0], res)
 	else:
 		var a: MathValue = input_buffers[in_ports[0]].pop_front()
@@ -84,7 +101,7 @@ func _on_sim_tick(_tick: int, efficiency: float) -> void:
 			if q.is_error() or r.is_error():
 				status = Status.ERROR
 				var err_mv: MathValue = q if q.is_error() else r
-				status_message = ThemePal.format_error_hiccup(err_mv, ThemePal.is_nerdy_mode(self))
+				status_message = ThemePal.format_error_hiccup(err_mv, BuildingBase.cached_nerdy_mode)
 			push_output_at_port(out_ports[0], q)
 			push_output_at_port(out_ports[1], r)
 		else:
@@ -92,7 +109,7 @@ func _on_sim_tick(_tick: int, efficiency: float) -> void:
 			last_result_str = res.display_short(6)
 			if res.is_error():
 				status = Status.ERROR
-				status_message = ThemePal.format_error_hiccup(res, ThemePal.is_nerdy_mode(self))
+				status_message = ThemePal.format_error_hiccup(res, BuildingBase.cached_nerdy_mode)
 			push_output_at_port(out_ports[0], res)
 
 
@@ -136,7 +153,7 @@ func _get_display_symbol() -> String:
 		"MOD": return "%"
 		"POW": return "aᵇ"
 		"SQRT": return "√"
-		"GCD": return "gcd" if ThemePal.is_nerdy_mode(self) else "⊞"
+		"GCD": return "gcd" if BuildingBase.cached_nerdy_mode else "⊞"
 		_: return op
 
 
@@ -157,11 +174,10 @@ func _draw_machine_interior(well_rect: Rect2, accent: Color, font: Font) -> void
 		draw_circle(c, dial_r, Color(ring_tint.r, ring_tint.g, ring_tint.b, 0.28 * flash))
 	draw_arc(c, dial_r, 0.0, TAU, 32, Color(ring_tint.r, ring_tint.g, ring_tint.b, 0.35 + 0.35 * flash), 0.9, true)
 
-	# 4 delicate cardinal dial ticks
-	for k in range(4):
-		var a := float(k) * (PI * 0.5)
-		var dir := Vector2(cos(a), sin(a))
-		draw_line(c + dir * (dial_r - 1.5), c + dir * dial_r, Color(ring_tint.r, ring_tint.g, ring_tint.b, 0.55), 0.85)
+	# 4 delicate cardinal dial ticks (batched draw_multiline)
+	if _cached_dial_ticks.is_empty():
+		_rebuild_dial_ticks(well_rect)
+	draw_multiline(_cached_dial_ticks, Color(ring_tint.r, ring_tint.g, ring_tint.b, 0.55), 0.85)
 
 	# Sweeping radial cycle_progress arc around the dial
 	var prog_r := dial_r + 1.35

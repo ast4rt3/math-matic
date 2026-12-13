@@ -9,10 +9,35 @@ var last_delivered_key: String = ""
 var local_inventory: Dictionary = {}
 var _delivery_pulses: Array[float] = []
 
+# Reusable draw buffers (zero per-draw allocations)
+var _cached_axes_lines: PackedVector2Array = PackedVector2Array()
+var _diamond_poly: PackedVector2Array = PackedVector2Array()
+var _diamond_outline: PackedVector2Array = PackedVector2Array()
+var _inner_diamond_poly: PackedVector2Array = PackedVector2Array()
+
 
 func _on_setup() -> void:
 	status = Status.RUNNING
 	status_message = "Ready for deliveries"
+	_diamond_poly.resize(4)
+	_diamond_outline.resize(5)
+	_inner_diamond_poly.resize(4)
+	_rebuild_core_axes_cache(_cached_well_rect)
+
+
+func _rebuild_core_axes_cache(well_rect: Rect2) -> void:
+	var c := well_rect.get_center()
+	var ax_half := minf(well_rect.size.x, well_rect.size.y) * 0.5 - 2.5
+	var pts := PackedVector2Array([
+		c + Vector2(-ax_half, 0.0), c + Vector2(ax_half, 0.0),
+		c + Vector2(0.0, -ax_half), c + Vector2(0.0, ax_half),
+	])
+	for step: float in [-16.0, -8.0, 8.0, 16.0]:
+		pts.append(c + Vector2(step, -1.6))
+		pts.append(c + Vector2(step, 1.6))
+		pts.append(c + Vector2(-1.6, step))
+		pts.append(c + Vector2(1.6, step))
+	_cached_axes_lines = pts
 
 
 func _on_sim_tick(_tick: int, _efficiency: float) -> void:
@@ -52,7 +77,7 @@ func _consume_delivered(val: Variant) -> void:
 
 
 func _get_display_symbol() -> String:
-	return "◈" if ThemePal.is_nerdy_mode(self) else "◉"
+	return "◈" if BuildingBase.cached_nerdy_mode else "◉"
 
 
 func _get_display_subtitle() -> String:
@@ -83,14 +108,11 @@ func _draw_machine_interior(well_rect: Rect2, accent: Color, font: Font) -> void
 	draw_circle(c, 21.0, Color(gold.r, gold.g, gold.b, 0.05 + 0.10 * flash))
 	draw_circle(c, 12.0, Color(gold.r, gold.g, gold.b, 0.09 + 0.14 * flash))
 
-	# Cartesian axes intersecting at the Origin Nexus
+	# Cartesian axes intersecting at the Origin Nexus (single batched draw_multiline)
 	var axis_col := Color(ivory.r, ivory.g, ivory.b, 0.26)
-	var ax_half := minf(well_rect.size.x, well_rect.size.y) * 0.5 - 2.5
-	draw_line(c + Vector2(-ax_half, 0.0), c + Vector2(ax_half, 0.0), axis_col, 0.9)
-	draw_line(c + Vector2(0.0, -ax_half), c + Vector2(0.0, ax_half), axis_col, 0.9)
-	for step: float in [-16.0, -8.0, 8.0, 16.0]:
-		draw_line(c + Vector2(step, -1.6), c + Vector2(step, 1.6), axis_col, 0.8)
-		draw_line(c + Vector2(-1.6, step), c + Vector2(1.6, step), axis_col, 0.8)
+	if _cached_axes_lines.is_empty():
+		_rebuild_core_axes_cache(well_rect)
+	draw_multiline(_cached_axes_lines, axis_col, 0.85)
 
 	# Outer rotating brass astrolabe ring + 12 compass graduations
 	var outer_r := 19.5
@@ -119,31 +141,38 @@ func _draw_machine_interior(well_rect: Rect2, accent: Color, font: Font) -> void
 		var pa := (1.0 - p) * (1.0 - p) * 0.72
 		draw_arc(c, pr, 0.0, TAU, 36, Color(gold.r, gold.g, gold.b, pa), 1.5, true)
 
-	# Central Origin Diamond emblem
+	# Central Origin Diamond emblem (reused buffers, zero per-draw allocations)
+	if _diamond_poly.size() != 4:
+		_diamond_poly.resize(4)
+		_diamond_outline.resize(5)
+		_inner_diamond_poly.resize(4)
 	var d_r := 6.6 + 1.0 * flash
-	var diamond := PackedVector2Array([
-		c + Vector2(0.0, -d_r),
-		c + Vector2(d_r, 0.0),
-		c + Vector2(0.0, d_r),
-		c + Vector2(-d_r, 0.0),
-	])
-	draw_colored_polygon(diamond, ThemePal.SOCKET_WELL.lerp(gold, 0.22 + 0.35 * flash))
-	var diamond_closed := PackedVector2Array(diamond)
-	diamond_closed.append(diamond[0])
-	draw_polyline(diamond_closed, gold.lightened(0.20 + 0.30 * flash), 1.35, true)
+	var p0 := c + Vector2(0.0, -d_r)
+	var p1 := c + Vector2(d_r, 0.0)
+	var p2 := c + Vector2(0.0, d_r)
+	var p3 := c + Vector2(-d_r, 0.0)
+	_diamond_poly[0] = p0
+	_diamond_poly[1] = p1
+	_diamond_poly[2] = p2
+	_diamond_poly[3] = p3
+	_diamond_outline[0] = p0
+	_diamond_outline[1] = p1
+	_diamond_outline[2] = p2
+	_diamond_outline[3] = p3
+	_diamond_outline[4] = p0
+	draw_colored_polygon(_diamond_poly, ThemePal.SOCKET_WELL.lerp(gold, 0.22 + 0.35 * flash))
+	draw_polyline(_diamond_outline, gold.lightened(0.20 + 0.30 * flash), 1.35, true)
 
 	var inner_r := 2.6 + 0.6 * flash
-	var inner_d := PackedVector2Array([
-		c + Vector2(0.0, -inner_r),
-		c + Vector2(inner_r, 0.0),
-		c + Vector2(0.0, inner_r),
-		c + Vector2(-inner_r, 0.0),
-	])
-	draw_colored_polygon(inner_d, gold.lightened(0.45))
+	_inner_diamond_poly[0] = c + Vector2(0.0, -inner_r)
+	_inner_diamond_poly[1] = c + Vector2(inner_r, 0.0)
+	_inner_diamond_poly[2] = c + Vector2(0.0, inner_r)
+	_inner_diamond_poly[3] = c + Vector2(-inner_r, 0.0)
+	draw_colored_polygon(_inner_diamond_poly, gold.lightened(0.45))
 
 	# Compact telemetry readout tucked cleanly at bottom of well
 	if font != null:
-		var coin_sym := "◈" if ThemePal.is_nerdy_mode(self) else "◉"
+		var coin_sym := "◈" if BuildingBase.cached_nerdy_mode else "◉"
 		var readout := ("%s %.0f" % [coin_sym, economy_manager.credits]) if economy_manager != null else ("%d" % total_delivered)
 		_draw_centered_text(font, Vector2(c.x, well_rect.end.y - 4.8), readout, 7, ivory, true)
 

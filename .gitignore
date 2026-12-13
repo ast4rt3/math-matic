@@ -16,4 +16,7 @@ build/
 ~*.dll
 *.tmp
 *.TMP
+# Release exports & installers
+export/
+dist/
 .sconsign.dblite

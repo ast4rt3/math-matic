@@ -120,6 +120,24 @@ var _formula_tab_by_bid: Dictionary = {} # int -> "cards" | "blocks" | "type"
 var _easy_card_state_by_bid: Dictionary = {} # int -> {"card": int, "k": int, "b": int}
 var _snap_tokens_by_bid: Dictionary = {} # int -> Array[String]
 
+# Cached live telemetry styles & values (avoid redundant relayouts/allocations every 0.2s)
+var _status_pill_style: StyleBoxFlat = null
+var _formula_bar_fill: StyleBoxFlat = null
+var _last_status_key: String = ""
+var _last_status_msg: String = ""
+var _last_in_stat: String = ""
+var _last_out_stat: String = ""
+var _last_flux_stat: String = ""
+var _last_ports_text: String = ""
+var _last_machine_detail_text: String = ""
+var _last_formula_status_text: String = ""
+var _last_formula_status_is_err: int = -1
+var _last_formula_caret_text: String = ""
+var _last_formula_preview_text: String = ""
+var _last_formula_preview_state: int = -1
+var _last_formula_bar_col: Color = Color(-1.0, -1.0, -1.0, 1.0)
+var _last_core_inv_sig: String = ""
+
 
 func _ready() -> void:
 	_build_shell()
@@ -245,7 +263,8 @@ func _build_shell() -> void:
 	root_vbox.add_child(status_row)
 
 	_status_pill = PanelContainer.new()
-	_status_pill.add_theme_stylebox_override("panel", _make_style(Color(0.06, 0.22, 0.16), COLOR_EMERALD, 8, 1, 4))
+	_status_pill_style = _make_style(Color(0.06, 0.22, 0.16), COLOR_EMERALD, 8, 1, 4)
+	_status_pill.add_theme_stylebox_override("panel", _status_pill_style)
 	status_row.add_child(_status_pill)
 
 	_status_label = Label.new()
@@ -366,6 +385,21 @@ func _clear_body() -> void:
 	_source_last_label = null
 	_stream_last_label = null
 	_blender_last_label = null
+	_formula_bar_fill = null
+	_last_status_key = ""
+	_last_status_msg = ""
+	_last_in_stat = ""
+	_last_out_stat = ""
+	_last_flux_stat = ""
+	_last_ports_text = ""
+	_last_machine_detail_text = ""
+	_last_formula_status_text = ""
+	_last_formula_status_is_err = -1
+	_last_formula_caret_text = ""
+	_last_formula_preview_text = ""
+	_last_formula_preview_state = -1
+	_last_formula_bar_col = Color(-1.0, -1.0, -1.0, 1.0)
+	_last_core_inv_sig = ""
 
 	for child in _body_box.get_children():
 		child.queue_free()
@@ -924,6 +958,10 @@ func _build_formula_editor(fm: FormulaMachine) -> void:
 	cbg.bg_color = Color(0.08, 0.12, 0.20, 1.0)
 	cbg.set_corner_radius_all(3)
 	_formula_complexity_bar.add_theme_stylebox_override("background", cbg)
+	_formula_bar_fill = StyleBoxFlat.new()
+	_formula_bar_fill.set_corner_radius_all(3)
+	_formula_bar_fill.bg_color = COLOR_AMETHYST
+	_formula_complexity_bar.add_theme_stylebox_override("fill", _formula_bar_fill)
 	meter_vbox.add_child(_formula_complexity_bar)
 
 	# Shared Live Evaluation Preview Card
@@ -1607,20 +1645,33 @@ func _update_formula_feedback(fm: FormulaMachine) -> void:
 	if prog == null or not prog.is_valid:
 		var msg := prog.error_message if prog != null else "Invalid recipe"
 		var col := prog.error_column if prog != null else -1
+		var status_txt := ""
 		if nerdy:
-			_formula_status_label.text = "Syntax Error (col %d): %s" % [col + 1, msg] if col >= 0 else "Syntax Error: %s" % msg
+			status_txt = "Syntax Error (col %d): %s" % [col + 1, msg] if col >= 0 else "Syntax Error: %s" % msg
 		else:
-			_formula_status_label.text = "Oops! Check recipe: %s" % msg
-		_formula_status_label.add_theme_color_override("font_color", COLOR_RED)
+			status_txt = "Oops! Check recipe: %s" % msg
+		if status_txt != _last_formula_status_text:
+			_last_formula_status_text = status_txt
+			_formula_status_label.text = status_txt
+		if _last_formula_status_is_err != 1:
+			_last_formula_status_is_err = 1
+			_formula_status_label.add_theme_color_override("font_color", COLOR_RED)
 		if is_instance_valid(_formula_caret_label):
 			if col >= 0:
-				_formula_caret_label.text = " ".repeat(mini(col, 32)) + "^ column %d" % (col + 1)
-				_formula_caret_label.visible = true
-			else:
+				var caret_txt := " ".repeat(mini(col, 32)) + "^ column %d" % (col + 1)
+				if caret_txt != _last_formula_caret_text:
+					_last_formula_caret_text = caret_txt
+					_formula_caret_label.text = caret_txt
+				if not _formula_caret_label.visible:
+					_formula_caret_label.visible = true
+			elif _formula_caret_label.visible:
 				_formula_caret_label.visible = false
 		if is_instance_valid(_formula_complexity_bar):
-			_formula_complexity_bar.max_value = float(maxi(1, eff_cap))
-			_formula_complexity_bar.value = 0.0
+			var max_v := float(maxi(1, eff_cap))
+			if not is_equal_approx(_formula_complexity_bar.max_value, max_v):
+				_formula_complexity_bar.max_value = max_v
+			if not is_equal_approx(_formula_complexity_bar.value, 0.0):
+				_formula_complexity_bar.value = 0.0
 	else:
 		var port_names: Array[String] = []
 		var labels := ["a", "b", "c", "d"] if nerdy else ["A", "B", "C", "D"]
@@ -1628,25 +1679,36 @@ func _update_formula_feedback(fm: FormulaMachine) -> void:
 			if (prog.used_vars_mask & (1 << i)) != 0:
 				port_names.append(labels[i])
 		var ports_str := ",".join(port_names) if not port_names.is_empty() else "const"
+		var status_txt := ""
 		if nerdy:
-			_formula_status_label.text = "Complexity %d / %d  ·  Cycle %dt  ·  Ports: %s" % [
+			status_txt = "Complexity %d / %d  ·  Cycle %dt  ·  Ports: %s" % [
 				prog.complexity, eff_cap, fm.get_effective_cycle_ticks(), ports_str
 			]
 		else:
-			_formula_status_label.text = "Recipe Size (%d/%d slots)  ·  Belts: %s" % [
+			status_txt = "Recipe Size (%d/%d slots)  ·  Belts: %s" % [
 				prog.complexity, eff_cap, ports_str
 			]
-		_formula_status_label.add_theme_color_override("font_color", COLOR_EMERALD)
-		if is_instance_valid(_formula_caret_label):
+		if status_txt != _last_formula_status_text:
+			_last_formula_status_text = status_txt
+			_formula_status_label.text = status_txt
+		if _last_formula_status_is_err != 0:
+			_last_formula_status_is_err = 0
+			_formula_status_label.add_theme_color_override("font_color", COLOR_EMERALD)
+		if is_instance_valid(_formula_caret_label) and _formula_caret_label.visible:
 			_formula_caret_label.visible = false
 		if is_instance_valid(_formula_complexity_bar):
-			_formula_complexity_bar.max_value = float(maxi(1, eff_cap))
-			_formula_complexity_bar.value = float(mini(prog.complexity, eff_cap))
+			var max_v := float(maxi(1, eff_cap))
+			var cur_v := float(mini(prog.complexity, eff_cap))
+			if not is_equal_approx(_formula_complexity_bar.max_value, max_v):
+				_formula_complexity_bar.max_value = max_v
+			if not is_equal_approx(_formula_complexity_bar.value, cur_v):
+				_formula_complexity_bar.value = cur_v
 			var ratio := float(prog.complexity) / float(maxi(1, eff_cap))
-			var fill := StyleBoxFlat.new()
-			fill.set_corner_radius_all(3)
-			fill.bg_color = COLOR_AMBER if ratio > 0.85 else COLOR_AMETHYST
-			_formula_complexity_bar.add_theme_stylebox_override("fill", fill)
+			var bar_col := COLOR_AMBER if ratio > 0.85 else COLOR_AMETHYST
+			if bar_col != _last_formula_bar_col:
+				_last_formula_bar_col = bar_col
+				if _formula_bar_fill != null:
+					_formula_bar_fill.bg_color = bar_col
 
 	if is_instance_valid(_formula_preview_label):
 		var prev: Dictionary = fm.get_live_preview()
@@ -1655,13 +1717,24 @@ func _update_formula_feedback(fm: FormulaMachine) -> void:
 			var inp := str(prev.get("inputs_text", ""))
 			var res := str(prev.get("result_text", ""))
 			var lhs := inp if not inp.is_empty() else "const"
-			_formula_preview_label.text = "[%s]  %s  ⇒  %s" % [tag, lhs, res]
-			_formula_preview_label.add_theme_color_override("font_color", COLOR_RED if bool(prev.get("is_error", false)) else COLOR_GOLD)
+			var prev_txt := "[%s]  %s  ⇒  %s" % [tag, lhs, res]
+			var prev_state := 2 if bool(prev.get("is_error", false)) else 1
+			if prev_txt != _last_formula_preview_text:
+				_last_formula_preview_text = prev_txt
+				_formula_preview_label.text = prev_txt
+			if prev_state != _last_formula_preview_state:
+				_last_formula_preview_state = prev_state
+				_formula_preview_label.add_theme_color_override("font_color", COLOR_RED if prev_state == 2 else COLOR_GOLD)
 		else:
-			_formula_preview_label.text = "Live evaluation unavailable"
-			_formula_preview_label.add_theme_color_override("font_color", COLOR_MUTED)
+			var prev_txt := "Live evaluation unavailable"
+			if prev_txt != _last_formula_preview_text:
+				_last_formula_preview_text = prev_txt
+				_formula_preview_label.text = prev_txt
+			if _last_formula_preview_state != 0:
+				_last_formula_preview_state = 0
+				_formula_preview_label.add_theme_color_override("font_color", COLOR_MUTED)
 
-	if is_instance_valid(_formula_resume_btn):
+	if is_instance_valid(_formula_resume_btn) and _formula_resume_btn.visible != fm._halted_on_error:
 		_formula_resume_btn.visible = fm._halted_on_error
 
 
@@ -1723,18 +1796,35 @@ func _update_live_telemetry() -> void:
 			st_col = COLOR_RED
 			st_text = "DOMAIN ERROR" if nerdy else "HICCUP"
 
-	_status_label.text = st_text
-	_status_label.add_theme_color_override("font_color", st_col)
-	_status_pill.add_theme_stylebox_override("panel", _make_style(st_col.darkened(0.76), st_col, 8, 1, 4))
-	_status_msg_label.text = str(info.get("status_message", ""))
+	var status_key := "%d:%s" % [st, st_text]
+	if status_key != _last_status_key:
+		_last_status_key = status_key
+		_status_label.text = st_text
+		_status_label.add_theme_color_override("font_color", st_col)
+		if _status_pill_style != null:
+			_status_pill_style.bg_color = st_col.darkened(0.76)
+			_status_pill_style.border_color = st_col
+
+	var status_msg := str(info.get("status_message", ""))
+	if status_msg != _last_status_msg:
+		_last_status_msg = status_msg
+		_status_msg_label.text = status_msg
 
 	var cu_draw := float(info.get("compute_draw", 0.0))
 	var cu_bonus := float(info.get("compute_bonus", 0.0))
 	var p_sym := "Φ" if nerdy else "⚡"
 	var flux_str := "+%.0f %s" % [cu_bonus, p_sym] if cu_bonus > 0.0 else ("%s %.1f" % [p_sym, cu_draw])
-	_in_stat_label.text = "In %.1f/s" % float(info.get("items_in_s", 0.0))
-	_out_stat_label.text = "Out %.1f/s" % float(info.get("items_out_s", 0.0))
-	_flux_stat_label.text = flux_str
+	var in_str := "In %.1f/s" % float(info.get("items_in_s", 0.0))
+	var out_str := "Out %.1f/s" % float(info.get("items_out_s", 0.0))
+	if in_str != _last_in_stat:
+		_last_in_stat = in_str
+		_in_stat_label.text = in_str
+	if out_str != _last_out_stat:
+		_last_out_stat = out_str
+		_out_stat_label.text = out_str
+	if flux_str != _last_flux_stat:
+		_last_flux_stat = flux_str
+		_flux_stat_label.text = flux_str
 
 	if is_instance_valid(_ports_summary_label):
 		var lines: Array[String] = []
@@ -1750,47 +1840,68 @@ func _update_live_telemetry() -> void:
 			var front_s := "  [%s]" % front if not front.is_empty() else ""
 			var role_tag := "IN " if role.begins_with("IN") else "OUT"
 			lines.append("%s %s: %d/%d%s" % [role_tag, lbl, int(p.get("buffered", 0)), int(p.get("max_buffer", 4)), front_s])
-		_ports_summary_label.text = "\n".join(lines)
+		var ports_txt := "\n".join(lines)
+		if ports_txt != _last_ports_text:
+			_last_ports_text = ports_txt
+			_ports_summary_label.text = ports_txt
 
 	if selected_building is FormulaMachine:
 		_update_formula_feedback(selected_building as FormulaMachine)
 	elif selected_building is SourceMachine and is_instance_valid(_source_last_label):
-		_source_last_label.text = "Last emitted: %s" % str(info.get("last_emitted", ""))
+		var txt := "Last emitted: %s" % str(info.get("last_emitted", ""))
+		if txt != _last_machine_detail_text:
+			_last_machine_detail_text = txt
+			_source_last_label.text = txt
 	elif selected_building is OperatorMachine and is_instance_valid(_operator_last_label):
 		var lr := str(info.get("last_result", ""))
-		_operator_last_label.text = "Last output: %s" % (lr if not lr.is_empty() else "—")
+		var txt := "Last output: %s" % (lr if not lr.is_empty() else "—")
+		if txt != _last_machine_detail_text:
+			_last_machine_detail_text = txt
+			_operator_last_label.text = txt
 	elif selected_building is StreamMachine and is_instance_valid(_stream_last_label):
 		var sm := selected_building as StreamMachine
 		var lr := sm.last_result_str
-		_stream_last_label.text = "Last output: %s" % (lr if not lr.is_empty() else "—")
+		var txt := "Last output: %s" % (lr if not lr.is_empty() else "—")
+		if txt != _last_machine_detail_text:
+			_last_machine_detail_text = txt
+			_stream_last_label.text = txt
 	elif selected_building is MatrixBlenderMachine and is_instance_valid(_blender_last_label):
 		var mb := selected_building as MatrixBlenderMachine
 		var lr := mb.last_result_str
-		_blender_last_label.text = "Last output: %s" % (lr if not lr.is_empty() else "—")
+		var txt := "Last output: %s" % (lr if not lr.is_empty() else "—")
+		if txt != _last_machine_detail_text:
+			_last_machine_detail_text = txt
+			_blender_last_label.text = txt
 	elif selected_building is TurretMachine and is_instance_valid(_turret_stats_label):
 		var tm := selected_building as TurretMachine
-		_turret_stats_label.text = "Defense Mode: %s\nAmmo: %d\nPower Buff: +%.1f\nSpeed Buff: +%.2fs\nRange: %.0f px" % [
+		var txt := "Defense Mode: %s\nAmmo: %d\nPower Buff: +%.1f\nSpeed Buff: +%.2fs\nRange: %.0f px" % [
 			"ACTIVE" if tm.defense_mode_enabled else "STANDBY",
 			tm.ammo, tm.damage_buff, tm.fire_rate_buff, tm.attack_range
 		]
+		if txt != _last_machine_detail_text:
+			_last_machine_detail_text = txt
+			_turret_stats_label.text = txt
 	elif selected_building is CoreBuilding and is_instance_valid(_core_summary_label):
 		var core := selected_building as CoreBuilding
 		var cred := economy_manager.credits if economy_manager != null else 0.0
-		if nerdy:
-			_core_summary_label.text = "Delivered: %d  ·  Proofs: ◈ %.1f" % [core.total_delivered, cred]
-		else:
-			_core_summary_label.text = "Shipped: %d  ·  Coins: ◉ %.1f" % [core.total_delivered, cred]
+		var txt := ("Delivered: %d  ·  Proofs: ◈ %.1f" % [core.total_delivered, cred]) if nerdy else ("Shipped: %d  ·  Coins: ◉ %.1f" % [core.total_delivered, cred])
+		if txt != _last_machine_detail_text:
+			_last_machine_detail_text = txt
+			_core_summary_label.text = txt
 		_refresh_core_inventory(core)
 
 
 func _refresh_core_inventory(core: CoreBuilding) -> void:
 	if not is_instance_valid(_core_inventory_box):
 		return
-	for child in _core_inventory_box.get_children():
-		child.queue_free()
 
 	var inv: Dictionary = economy_manager.core_inventory if economy_manager != null else core.local_inventory
 	if inv.is_empty():
+		if _last_core_inv_sig == "__empty__":
+			return
+		_last_core_inv_sig = "__empty__"
+		for child in _core_inventory_box.get_children():
+			child.queue_free()
 		var empty_lbl := Label.new()
 		empty_lbl.text = "No numbers delivered to the Origin Nexus yet."
 		empty_lbl.add_theme_font_size_override("font_size", 11)
@@ -1804,6 +1915,17 @@ func _refresh_core_inventory(core: CoreBuilding) -> void:
 	pairs.sort_custom(func(a, b): return int(a[1]) > int(b[1]))
 
 	var cap := mini(pairs.size(), 12)
+	var sig_parts := PackedStringArray()
+	for i in range(cap):
+		sig_parts.append("%s=%d" % [str(pairs[i][0]), int(pairs[i][1])])
+	var sig := "|".join(sig_parts)
+	if sig == _last_core_inv_sig:
+		return
+	_last_core_inv_sig = sig
+
+	for child in _core_inventory_box.get_children():
+		child.queue_free()
+
 	for i in range(cap):
 		var row := HBoxContainer.new()
 		var k_lbl := Label.new()

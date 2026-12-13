@@ -16,6 +16,31 @@ var _window_values: Array[MathValue] = []
 var _memory_emitted_seed: bool = false
 var _history: Array[float] = []
 
+# Cached static interior geometry & reusable sparkline buffer
+var _stream_cache_ready: bool = false
+var _cached_screen_rect: Rect2 = Rect2()
+var _cached_screen_poly: PackedVector2Array = PackedVector2Array()
+var _cached_screen_outline: PackedVector2Array = PackedVector2Array()
+var _cached_plot_rect: Rect2 = Rect2()
+var _sparkline_pts: PackedVector2Array = PackedVector2Array()
+
+
+func _on_setup() -> void:
+	_rebuild_stream_cache(_cached_well_rect)
+
+
+func _rebuild_stream_cache(well_rect: Rect2) -> void:
+	_cached_screen_rect = well_rect.grow(-1.4)
+	_cached_screen_poly = ThemePal.rounded_rect_points(_cached_screen_rect, 1.8, 4)
+	_cached_screen_outline = _make_closed_polyline(_cached_screen_poly)
+	_cached_plot_rect = Rect2(
+		_cached_screen_rect.position.x + 1.8,
+		_cached_screen_rect.position.y + 2.2,
+		_cached_screen_rect.size.x - 3.6,
+		_cached_screen_rect.size.y * 0.56
+	)
+	_stream_cache_ready = true
+
 
 func apply_config(cfg: Dictionary) -> void:
 	if cfg.has("stream_mode"):
@@ -129,7 +154,7 @@ func _on_sim_tick(_tick: int, efficiency: float) -> void:
 	if x.is_error():
 		last_result_str = x.display_short(6)
 		status = Status.ERROR
-		status_message = ThemePal.format_error_hiccup(x, ThemePal.is_nerdy_mode(self))
+		status_message = ThemePal.format_error_hiccup(x, BuildingBase.cached_nerdy_mode)
 		push_output_at_port(out_idx, x)
 		return
 
@@ -137,7 +162,7 @@ func _on_sim_tick(_tick: int, efficiency: float) -> void:
 	last_result_str = res.display_short(6)
 	if res.is_error():
 		status = Status.ERROR
-		status_message = ThemePal.format_error_hiccup(res, ThemePal.is_nerdy_mode(self))
+		status_message = ThemePal.format_error_hiccup(res, BuildingBase.cached_nerdy_mode)
 	else:
 		_record_sparkline(res)
 	push_output_at_port(out_idx, res)
@@ -201,7 +226,7 @@ func _push_window(x: MathValue) -> void:
 
 
 func _get_display_symbol() -> String:
-	var nerdy := ThemePal.is_nerdy_mode(self)
+	var nerdy := BuildingBase.cached_nerdy_mode
 	match stream_mode:
 		"delta":
 			return "Δx" if nerdy else "↗"
@@ -228,22 +253,20 @@ func _get_display_subtitle() -> String:
 
 
 func _draw_machine_interior(well_rect: Rect2, accent: Color, font: Font) -> void:
+	if not _stream_cache_ready:
+		_rebuild_stream_cache(well_rect)
 	var flash := clampf(_emit_flash, 0.0, 1.0)
 	var is_err := (status == Status.ERROR)
 	var tint := ThemePal.STATUS_ERROR if is_err else accent
 
-	# Recessed glowing ticker screen
-	var screen := well_rect.grow(-1.4)
+	# Recessed glowing ticker screen (cached polygon + outline)
+	var screen := _cached_screen_rect
 	var screen_fill := Color(0.025, 0.045, 0.095, 0.98).lerp(tint, 0.10 * flash)
-	_draw_rounded_rect(screen, 1.8, screen_fill, Color(tint.r, tint.g, tint.b, 0.45 + 0.35 * flash), 0.9)
+	draw_colored_polygon(_cached_screen_poly, screen_fill)
+	draw_polyline(_cached_screen_outline, Color(tint.r, tint.g, tint.b, 0.45 + 0.35 * flash), 0.9, true)
 
 	# Sparkline plot area (top 68% of screen)
-	var plot_rect := Rect2(
-		screen.position.x + 1.8,
-		screen.position.y + 2.2,
-		screen.size.x - 3.6,
-		screen.size.y * 0.56
-	)
+	var plot_rect := _cached_plot_rect
 
 	# Subtle horizontal midline
 	var mid_y := plot_rect.position.y + plot_rect.size.y * 0.5
@@ -269,20 +292,21 @@ func _draw_machine_interior(well_rect: Rect2, accent: Color, font: Font) -> void
 			span = 2.0
 
 		var n := _history.size()
-		var pts := PackedVector2Array()
-		pts.resize(n)
+		if _sparkline_pts.size() != n:
+			_sparkline_pts.resize(n)
+		var inv_n := 1.0 / float(maxi(1, n - 1))
 		for i in range(n):
-			var tx := float(i) / float(maxi(1, n - 1))
+			var tx := float(i) * inv_n
 			var ty := clampf((_history[i] - min_v) / span, 0.0, 1.0)
-			pts[i] = Vector2(
+			_sparkline_pts[i] = Vector2(
 				plot_rect.position.x + tx * plot_rect.size.x,
 				plot_rect.end.y - ty * plot_rect.size.y
 			)
 
 		# Soft glowing trail underlay + crisp sparkline + live tip dot
-		draw_polyline(pts, Color(tint.r, tint.g, tint.b, 0.28 + 0.24 * flash), 2.8, true)
-		draw_polyline(pts, tint.lightened(0.32 + 0.18 * flash), 1.15, true)
-		var latest := pts[n - 1]
+		draw_polyline(_sparkline_pts, Color(tint.r, tint.g, tint.b, 0.28 + 0.24 * flash), 2.8, true)
+		draw_polyline(_sparkline_pts, tint.lightened(0.32 + 0.18 * flash), 1.15, true)
+		var latest := _sparkline_pts[n - 1]
 		draw_circle(latest, 1.9, Color(tint.r, tint.g, tint.b, 0.35 + 0.35 * flash))
 		draw_circle(latest, 1.0, ThemePal.TEXT_PRIMARY)
 	elif font != null:

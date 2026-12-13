@@ -178,6 +178,9 @@ var _contract_body: VBoxContainer
 var _contract_toggle_btn: Button
 var _contract_list: VBoxContainer
 var _contract_header_label: Label
+var _contract_card_refs: Dictionary = {} # contract_id -> {card, prog_lbl, prog_bar, reward_lbl, contract_ref}
+var _last_contract_signature: String = ""
+var _last_completed_contracts_count: int = -1
 var _order_hint_panel: PanelContainer
 var _order_hint_title: Label
 var _order_hint_goal: Label
@@ -185,6 +188,21 @@ var _order_hint_examples_pill: PanelContainer
 var _order_hint_examples: Label
 var _order_hint_tip: Label
 var _active_hint_contract_id: String = ""
+
+var _compute_bar_fill: StyleBoxFlat = null
+var _eff_pill_style: StyleBoxFlat = null
+var _last_credits_text: String = ""
+var _last_compute_label: String = ""
+var _last_eff_text: String = ""
+var _last_compute_color: Color = Color(-1.0, -1.0, -1.0, 1.0)
+
+var _research_bar_fill: StyleBoxFlat = null
+var _last_research_text: String = ""
+var _last_research_ratio: float = -1.0
+var _last_research_style_key: String = ""
+var _last_research_active_id: StringName = &""
+var _last_research_nerdy: bool = false
+var _last_research_counts: Array[int] = []
 
 var _tray_panel: PanelContainer
 var _tray_tabs_row: HBoxContainer
@@ -212,6 +230,12 @@ func setup(p_economy: EconomyManager, p_research: ResearchManager, p_mode: Strin
 
 	if not _ui_built:
 		_build_ui()
+
+	_last_contract_signature = ""
+	_last_completed_contracts_count = -1
+	_last_research_style_key = ""
+	_last_research_active_id = &""
+	_last_compute_color = Color(-1.0, -1.0, -1.0, 1.0)
 
 	_connect_signals()
 	_refresh_mode_badge()
@@ -388,10 +412,15 @@ func _build_top_bar() -> void:
 	bar_bg.bg_color = Color(0.08, 0.12, 0.20, 1.0)
 	bar_bg.set_corner_radius_all(4)
 	_compute_bar.add_theme_stylebox_override("background", bar_bg)
+	_compute_bar_fill = StyleBoxFlat.new()
+	_compute_bar_fill.bg_color = COLOR_EMERALD
+	_compute_bar_fill.set_corner_radius_all(4)
+	_compute_bar.add_theme_stylebox_override("fill", _compute_bar_fill)
 	cu_box.add_child(_compute_bar)
 
 	_eff_pill = PanelContainer.new()
-	_eff_pill.add_theme_stylebox_override("panel", _make_panel_style(Color(0.07, 0.22, 0.17), COLOR_EMERALD, 6, 1, 3))
+	_eff_pill_style = _make_panel_style(Color(0.07, 0.22, 0.17), COLOR_EMERALD, 6, 1, 3)
+	_eff_pill.add_theme_stylebox_override("panel", _eff_pill_style)
 	cu_box.add_child(_eff_pill)
 
 	_eff_badge = Label.new()
@@ -465,10 +494,10 @@ func _build_top_bar() -> void:
 	rbar_bg.bg_color = Color(0.06, 0.09, 0.16, 0.9)
 	rbar_bg.set_corner_radius_all(2)
 	_research_bar.add_theme_stylebox_override("background", rbar_bg)
-	var rbar_fill := StyleBoxFlat.new()
-	rbar_fill.bg_color = COLOR_CYAN
-	rbar_fill.set_corner_radius_all(2)
-	_research_bar.add_theme_stylebox_override("fill", rbar_fill)
+	_research_bar_fill = StyleBoxFlat.new()
+	_research_bar_fill.bg_color = COLOR_CYAN
+	_research_bar_fill.set_corner_radius_all(2)
+	_research_bar.add_theme_stylebox_override("fill", _research_bar_fill)
 	res_vbox.add_child(_research_bar)
 
 	# 💡 Guide [G] Button with Aha! Sticker count badge
@@ -935,10 +964,10 @@ func _refresh_credits() -> void:
 		return
 	var nerdy := _is_nerdy_mode()
 	var sym := "◈" if nerdy else "◉"
-	if economy_manager.sandbox_free_mode:
-		_credits_label.text = "%s ∞ (%.0f)" % [sym, economy_manager.credits]
-	else:
-		_credits_label.text = "%s %.1f" % [sym, economy_manager.credits]
+	var next_txt := ("%s ∞ (%.0f)" % [sym, economy_manager.credits]) if economy_manager.sandbox_free_mode else ("%s %.1f" % [sym, economy_manager.credits])
+	if next_txt != _last_credits_text:
+		_last_credits_text = next_txt
+		_credits_label.text = next_txt
 
 
 func _refresh_compute() -> void:
@@ -949,11 +978,23 @@ func _refresh_compute() -> void:
 	var cap: float = economy_manager.get_compute_capacity()
 	var eff: float = economy_manager.get_compute_efficiency()
 	var p_sym := "Φ" if nerdy else "⚡"
-	_compute_label.text = "%s %.0f/%.0f" % [p_sym, used, cap]
-	_compute_bar.max_value = maxf(1.0, cap)
-	_compute_bar.value = minf(used, cap)
+	var lbl_txt := "%s %.0f/%.0f" % [p_sym, used, cap]
+	if lbl_txt != _last_compute_label:
+		_last_compute_label = lbl_txt
+		_compute_label.text = lbl_txt
+
+	var max_v := maxf(1.0, cap)
+	var cur_v := minf(used, cap)
+	if not is_equal_approx(_compute_bar.max_value, max_v):
+		_compute_bar.max_value = max_v
+	if not is_equal_approx(_compute_bar.value, cur_v):
+		_compute_bar.value = cur_v
+
 	var pct := int(round(eff * 100.0))
-	_eff_badge.text = ("%d%%" % pct) if nerdy else ("%d%% Speed" % pct)
+	var eff_txt := ("%d%%" % pct) if nerdy else ("%d%% Speed" % pct)
+	if eff_txt != _last_eff_text:
+		_last_eff_text = eff_txt
+		_eff_badge.text = eff_txt
 
 	var col := COLOR_EMERALD
 	if eff < 0.7:
@@ -961,13 +1002,14 @@ func _refresh_compute() -> void:
 	elif used > cap * 0.85:
 		col = COLOR_AMBER
 
-	var fill := StyleBoxFlat.new()
-	fill.bg_color = col
-	fill.set_corner_radius_all(4)
-	_compute_bar.add_theme_stylebox_override("fill", fill)
-	_eff_badge.add_theme_color_override("font_color", col)
-	if is_instance_valid(_eff_pill):
-		_eff_pill.add_theme_stylebox_override("panel", _make_panel_style(col.darkened(0.76), col, 6, 1, 3))
+	if col != _last_compute_color:
+		_last_compute_color = col
+		if _compute_bar_fill != null:
+			_compute_bar_fill.bg_color = col
+		_eff_badge.add_theme_color_override("font_color", col)
+		if _eff_pill_style != null:
+			_eff_pill_style.bg_color = col.darkened(0.76)
+			_eff_pill_style.border_color = col
 
 
 func _refresh_research_button() -> void:
@@ -976,71 +1018,152 @@ func _refresh_research_button() -> void:
 	var nerdy := _is_nerdy_mode()
 	var label_root := "Codex" if nerdy else "Upgrades"
 	var coin_sym := "◈" if nerdy else "◉"
-	var rbar_fill := StyleBoxFlat.new()
-	rbar_fill.set_corner_radius_all(2)
+
+	var next_text := ""
+	var next_ratio := 0.0
+	var next_color := COLOR_CYAN
+	var next_active := false
+	var style_key := ""
 
 	if research_manager == null:
-		_research_label.text = "★ %s [T]" % label_root
-		_research_bar.value = 0.0
-		return
-	if research_manager.sandbox_unlocked:
-		_research_label.text = "★ %s [T] · All Unlocked" % label_root
-		_research_bar.value = 1.0
-		rbar_fill.bg_color = COLOR_MINT
-		_research_bar.add_theme_stylebox_override("fill", rbar_fill)
-		_style_button(_research_btn, false, COLOR_MINT)
-		return
+		next_text = "★ %s [T]" % label_root
+		next_ratio = 0.0
+		_last_research_active_id = &""
+	elif research_manager.sandbox_unlocked:
+		next_text = "★ %s [T] · All Unlocked" % label_root
+		next_ratio = 1.0
+		next_color = COLOR_MINT
+		next_active = false
+		style_key = "mint:0"
+		_last_research_active_id = &""
+	else:
+		var active_id: StringName = research_manager.active_tech_id
+		if active_id == &"":
+			next_text = "★ %s [T] · Pick a Goal" % label_root if not nerdy else "★ Codex [T] · Select Theorem"
+			next_ratio = 0.0
+			next_color = COLOR_GOLD
+			next_active = false
+			style_key = "gold:0"
+			_last_research_active_id = &""
+		else:
+			var node: TechNode = research_manager.get_tech(active_id)
+			if node == null:
+				next_text = "★ %s [T]" % label_root
+				next_ratio = 0.0
+				_last_research_active_id = &""
+			else:
+				var can_done: bool = research_manager.can_complete_tech(active_id, economy_manager)
+				if can_done:
+					var verb := "PROVE READY" if nerdy else "UNLOCK READY"
+					next_text = "★ %s: %s (%s %.0f) [T]" % [verb, node.title, coin_sym, node.credit_cost]
+					next_ratio = 1.0
+					next_color = COLOR_EMERALD
+					next_active = true
+					style_key = "emerald:1"
+					_last_research_active_id = &""
+				else:
+					var counts: Array[int] = research_manager.get_tech_progress(active_id)
+					if _last_research_style_key == "cyan:1" and active_id == _last_research_active_id and nerdy == _last_research_nerdy and counts == _last_research_counts:
+						return
+					_last_research_active_id = active_id
+					_last_research_nerdy = nerdy
+					_last_research_counts = counts.duplicate()
 
-	var active_id: StringName = research_manager.active_tech_id
-	if active_id == &"":
-		_research_label.text = "★ %s [T] · Pick a Goal" % label_root if not nerdy else "★ Codex [T] · Select Theorem"
-		_research_bar.value = 0.0
-		rbar_fill.bg_color = COLOR_GOLD
-		_research_bar.add_theme_stylebox_override("fill", rbar_fill)
-		_style_button(_research_btn, false, COLOR_GOLD)
-		return
+					var prog_parts: Array[String] = []
+					var sum_ratio := 0.0
+					var req_count := node.number_requirements.size()
+					for i in range(req_count):
+						var req: Dictionary = node.number_requirements[i]
+						var raw_lbl := str(req.get("label", req.get("target", "#")))
+						var short_lbl := raw_lbl.replace("Value ", "")
+						var need := maxi(1, int(req.get("count", 1)))
+						var have := counts[i] if i < counts.size() else 0
+						sum_ratio += clampf(float(have) / float(need), 0.0, 1.0)
+						prog_parts.append("%s: %d/%d" % [short_lbl, have, need])
 
-	var node: TechNode = research_manager.get_tech(active_id)
-	if node == null:
-		_research_label.text = "★ %s [T]" % label_root
-		_research_bar.value = 0.0
-		return
+					next_ratio = (sum_ratio / float(req_count)) if req_count > 0 else 0.0
+					var detail := ", ".join(prog_parts) if not prog_parts.is_empty() else ("%s %.0f" % [coin_sym, node.credit_cost])
+					next_text = "★ %s · %s [T]" % [node.title, detail]
+					next_color = COLOR_CYAN
+					next_active = true
+					style_key = "cyan:1"
 
-	var can_done: bool = research_manager.can_complete_tech(active_id, economy_manager)
-	if can_done:
-		var verb := "PROVE READY" if nerdy else "UNLOCK READY"
-		_research_label.text = "★ %s: %s (%s %.0f) [T]" % [verb, node.title, coin_sym, node.credit_cost]
-		_research_bar.value = 1.0
-		rbar_fill.bg_color = COLOR_EMERALD
-		_research_bar.add_theme_stylebox_override("fill", rbar_fill)
-		_style_button(_research_btn, true, COLOR_EMERALD)
-		return
-
-	var prog_parts: Array[String] = []
-	var counts: Array[int] = research_manager.get_tech_progress(active_id)
-	var sum_ratio := 0.0
-	var req_count := node.number_requirements.size()
-	for i in range(req_count):
-		var req: Dictionary = node.number_requirements[i]
-		var raw_lbl := str(req.get("label", req.get("target", "#")))
-		var short_lbl := raw_lbl.replace("Value ", "")
-		var need := maxi(1, int(req.get("count", 1)))
-		var have := counts[i] if i < counts.size() else 0
-		sum_ratio += clampf(float(have) / float(need), 0.0, 1.0)
-		prog_parts.append("%s: %d/%d" % [short_lbl, have, need])
-
-	var ratio := (sum_ratio / float(req_count)) if req_count > 0 else 0.0
-	var detail := ", ".join(prog_parts) if not prog_parts.is_empty() else ("%s %.0f" % [coin_sym, node.credit_cost])
-	_research_label.text = "★ %s · %s [T]" % [node.title, detail]
-	_research_bar.value = ratio
-	rbar_fill.bg_color = COLOR_CYAN
-	_research_bar.add_theme_stylebox_override("fill", rbar_fill)
-	_style_button(_research_btn, true, COLOR_CYAN)
+	if next_text != _last_research_text:
+		_last_research_text = next_text
+		_research_label.text = next_text
+	if not is_equal_approx(_last_research_ratio, next_ratio):
+		_last_research_ratio = next_ratio
+		_research_bar.value = next_ratio
+	if not style_key.is_empty() and style_key != _last_research_style_key:
+		_last_research_style_key = style_key
+		if _research_bar_fill != null:
+			_research_bar_fill.bg_color = next_color
+		_style_button(_research_btn, next_active, next_color)
 
 
 func _refresh_contracts() -> void:
 	if economy_manager == null or not is_instance_valid(_contract_list):
 		return
+
+	var nerdy := _is_nerdy_mode()
+	var completed_count: int = economy_manager.completed_contracts_count
+	var hdr_text := ("COMMISSIONS  (%d proved)" % completed_count) if nerdy else ("ORDERS  (%d done)" % completed_count)
+	if _contract_header_label.text != hdr_text:
+		_contract_header_label.text = hdr_text
+
+	var sig_parts := PackedStringArray()
+	sig_parts.append("1" if nerdy else "0")
+	sig_parts.append("|A")
+	for c in economy_manager.active_contracts:
+		if c != null:
+			sig_parts.append(c.id)
+	sig_parts.append("|S")
+	for s in economy_manager.standing_orders:
+		if s != null:
+			sig_parts.append(s.id)
+	var signature := ",".join(sig_parts)
+
+	if signature == _last_contract_signature:
+		# Fast path: ZERO node allocations, ZERO queue_free, ZERO layout reflow
+		for c in economy_manager.active_contracts:
+			if c == null:
+				continue
+			var ref: Dictionary = _contract_card_refs.get(c.id, {})
+			if ref.is_empty():
+				continue
+			ref["contract_ref"] = c
+			var prog_lbl: Label = ref.get("prog_lbl") as Label
+			if is_instance_valid(prog_lbl):
+				var ptxt: String = c.get_progress_text()
+				if prog_lbl.text != ptxt:
+					prog_lbl.text = ptxt
+			var prog_bar: ProgressBar = ref.get("prog_bar") as ProgressBar
+			if is_instance_valid(prog_bar):
+				var ratio: float = c.get_progress_ratio()
+				if not is_equal_approx(prog_bar.value, ratio):
+					prog_bar.value = ratio
+
+		for s in economy_manager.standing_orders:
+			if s == null:
+				continue
+			var ref: Dictionary = _contract_card_refs.get(s.id, {})
+			if ref.is_empty():
+				continue
+			ref["contract_ref"] = s
+			var prog_lbl: Label = ref.get("prog_lbl") as Label
+			if is_instance_valid(prog_lbl):
+				var ptxt: String = s.get_progress_text()
+				if prog_lbl.text != ptxt:
+					prog_lbl.text = ptxt
+
+		if completed_count != _last_completed_contracts_count:
+			_last_completed_contracts_count = completed_count
+			_refresh_starter_tip()
+		return
+
+	_last_contract_signature = signature
+	_last_completed_contracts_count = completed_count
+	_contract_card_refs.clear()
 	for child in _contract_list.get_children():
 		child.queue_free()
 
@@ -1057,12 +1180,6 @@ func _refresh_contracts() -> void:
 					break
 		if not still_exists:
 			_hide_order_hint()
-
-	var nerdy := _is_nerdy_mode()
-	if nerdy:
-		_contract_header_label.text = "COMMISSIONS  (%d proved)" % economy_manager.completed_contracts_count
-	else:
-		_contract_header_label.text = "ORDERS  (%d done)" % economy_manager.completed_contracts_count
 
 	for c in economy_manager.active_contracts:
 		if c == null:
@@ -1145,6 +1262,7 @@ func _create_contract_card(c: ContractData, is_standing: bool, nerdy: bool = fal
 	badge_pill.add_child(kind_lbl)
 
 	# Hoverable info (i) badge that reveals what the order needs + build hint
+	var cid: String = c.id
 	var info_btn := Button.new()
 	info_btn.text = "i"
 	info_btn.custom_minimum_size = Vector2(20, 20)
@@ -1159,10 +1277,12 @@ func _create_contract_card(c: ContractData, is_standing: bool, nerdy: bool = fal
 	info_btn.add_theme_color_override("font_color", accent.lightened(0.25))
 	info_btn.add_theme_color_override("font_hover_color", Color.WHITE)
 	info_btn.mouse_entered.connect(func():
-		_show_order_hint(c, info_btn, accent)
+		var ref: Dictionary = _contract_card_refs.get(cid, {})
+		var cur_c: ContractData = ref.get("contract_ref", c) as ContractData
+		_show_order_hint(cur_c, info_btn, accent)
 	)
 	info_btn.mouse_exited.connect(func():
-		_hide_order_hint(c.id)
+		_hide_order_hint(cid)
 	)
 	sub.add_child(info_btn)
 
@@ -1174,8 +1294,9 @@ func _create_contract_card(c: ContractData, is_standing: bool, nerdy: bool = fal
 	prog_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	sub.add_child(prog_lbl)
 
+	var pb: ProgressBar = null
 	if not is_standing:
-		var pb := ProgressBar.new()
+		pb = ProgressBar.new()
 		pb.custom_minimum_size = Vector2(0, 6)
 		pb.show_percentage = false
 		pb.max_value = 1.0
@@ -1189,6 +1310,14 @@ func _create_contract_card(c: ContractData, is_standing: bool, nerdy: bool = fal
 		fill.set_corner_radius_all(3)
 		pb.add_theme_stylebox_override("fill", fill)
 		vbox.add_child(pb)
+
+	_contract_card_refs[cid] = {
+		"card": card,
+		"prog_lbl": prog_lbl,
+		"prog_bar": pb,
+		"reward_lbl": reward,
+		"contract_ref": c,
+	}
 
 	return card
 

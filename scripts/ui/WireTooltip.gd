@@ -18,11 +18,23 @@ const COLOR_CYAN := Color(0.298, 0.788, 0.941, 1.0) # #4CC9F0
 const COLOR_CORAL := Color(0.984, 0.443, 0.522, 1.0) # #FB7185
 const COLOR_RED := Color(0.973, 0.443, 0.443, 1.0) # #F87171
 
+const MAX_ITEM_ROWS: int = 6
+
 var _header_label: Label
 var _tier_pill: PanelContainer
 var _tier_label: Label
 var _throughput_label: Label
 var _rows_box: VBoxContainer
+var _idle_label: Label
+var _row_pool: Array[Dictionary] = [] # [{row, val_lbl, meta_lbl, last_val_text, last_meta_text, last_val_col}]
+var _panel_style: StyleBoxFlat
+var _tier_pill_style: StyleBoxFlat
+var _last_accent: Color = Color(-1.0, -1.0, -1.0, 1.0)
+var _last_header_text: String = ""
+var _last_tier_text: String = ""
+var _last_throughput_text: String = ""
+var _last_idle_text: String = ""
+var _last_visible_rows: int = -1
 var _ui_built: bool = false
 
 
@@ -51,7 +63,9 @@ func _build_ui() -> void:
 	z_index = 50
 	custom_minimum_size = Vector2(228, 0)
 
-	add_theme_stylebox_override("panel", _make_style(COLOR_BG, COLOR_T1, 9, 1, 9))
+	_panel_style = _make_style(COLOR_BG, COLOR_T1, 9, 1, 9)
+	_panel_style.border_width_top = 2
+	add_theme_stylebox_override("panel", _panel_style)
 
 	var vbox := VBoxContainer.new()
 	vbox.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -72,7 +86,8 @@ func _build_ui() -> void:
 
 	_tier_pill = PanelContainer.new()
 	_tier_pill.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_tier_pill.add_theme_stylebox_override("panel", _make_style(COLOR_RECESSED, COLOR_T1, 5, 1, 3))
+	_tier_pill_style = _make_style(COLOR_RECESSED, COLOR_T1, 5, 1, 3)
+	_tier_pill.add_theme_stylebox_override("panel", _tier_pill_style)
 	hdr.add_child(_tier_pill)
 
 	_tier_label = Label.new()
@@ -95,6 +110,44 @@ func _build_ui() -> void:
 	_rows_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_rows_box.add_theme_constant_override("separation", 3)
 	vbox.add_child(_rows_box)
+
+	# Pre-create reusable idle label + pooled item rows (zero per-frame queue_free / Label.new)
+	_idle_label = Label.new()
+	_idle_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_idle_label.add_theme_font_size_override("font_size", 11)
+	_idle_label.add_theme_color_override("font_color", COLOR_MUTED)
+	_idle_label.visible = false
+	_rows_box.add_child(_idle_label)
+
+	_row_pool.clear()
+	for _i in range(MAX_ITEM_ROWS):
+		var row := HBoxContainer.new()
+		row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		row.add_theme_constant_override("separation", 8)
+		row.visible = false
+		_rows_box.add_child(row)
+
+		var v_lbl := Label.new()
+		v_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		v_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		v_lbl.add_theme_font_size_override("font_size", 11)
+		v_lbl.add_theme_color_override("font_color", COLOR_TEXT)
+		row.add_child(v_lbl)
+
+		var meta_lbl := Label.new()
+		meta_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		meta_lbl.add_theme_font_size_override("font_size", 10)
+		meta_lbl.add_theme_color_override("font_color", COLOR_MUTED)
+		row.add_child(meta_lbl)
+
+		_row_pool.append({
+			"row": row,
+			"val_lbl": v_lbl,
+			"meta_lbl": meta_lbl,
+			"last_val_text": "",
+			"last_meta_text": "",
+			"last_val_col": Color(-1.0, -1.0, -1.0, 1.0),
+		})
 
 
 func update_inspection(info: Dictionary, screen_pos: Vector2) -> void:
@@ -132,30 +185,47 @@ func update_inspection(info: Dictionary, screen_pos: Vector2) -> void:
 				type_name = "Conduit" if nerdy else "Basic Belt"
 				accent = COLOR_T1
 
-	var panel_sb := _make_style(COLOR_BG, accent, 9, 1, 9)
-	panel_sb.border_width_top = 2
-	add_theme_stylebox_override("panel", panel_sb)
+	var layout_changed := false
+	if accent != _last_accent:
+		_last_accent = accent
+		_panel_style.border_color = accent
+		_header_label.add_theme_color_override("font_color", accent)
+		_tier_label.add_theme_color_override("font_color", accent)
+		_tier_pill_style.bg_color = accent.darkened(0.78)
+		_tier_pill_style.border_color = accent
 
-	_header_label.text = type_name
-	_header_label.add_theme_color_override("font_color", accent)
-	_tier_label.text = tier_tag
-	_tier_label.add_theme_color_override("font_color", accent)
-	_tier_pill.add_theme_stylebox_override("panel", _make_style(accent.darkened(0.78), accent, 5, 1, 3))
+	if type_name != _last_header_text:
+		_last_header_text = type_name
+		_header_label.text = type_name
+		layout_changed = true
+	if tier_tag != _last_tier_text:
+		_last_tier_text = tier_tag
+		_tier_label.text = tier_tag
+		layout_changed = true
 
-	_throughput_label.text = "Flow: %.1f/s  ·  %d in transit" % [ips, items.size()]
+	var tp_text := "Flow: %.1f/s  ·  %d in transit" % [ips, items.size()]
+	if tp_text != _last_throughput_text:
+		_last_throughput_text = tp_text
+		_throughput_label.text = tp_text
+		layout_changed = true
 
-	for child in _rows_box.get_children():
-		child.queue_free()
-
+	var used_rows := 0
 	if items.is_empty():
-		var idle_lbl := Label.new()
-		idle_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		idle_lbl.text = "Quiet — no values on conduit" if nerdy else "Quiet — nothing riding this belt"
-		idle_lbl.add_theme_font_size_override("font_size", 11)
-		idle_lbl.add_theme_color_override("font_color", COLOR_MUTED)
-		_rows_box.add_child(idle_lbl)
+		var idle_txt := "Quiet — no values on conduit" if nerdy else "Quiet — nothing riding this belt"
+		if idle_txt != _last_idle_text:
+			_last_idle_text = idle_txt
+			_idle_label.text = idle_txt
+			layout_changed = true
+		if not _idle_label.visible:
+			_idle_label.visible = true
+			layout_changed = true
 	else:
+		if _idle_label.visible:
+			_idle_label.visible = false
+			layout_changed = true
 		for entry in items:
+			if used_rows >= MAX_ITEM_ROWS:
+				break
 			if not (entry is Dictionary):
 				continue
 			var mv := MathValue.from_wire_tuple(
@@ -175,35 +245,55 @@ func update_inspection(info: Dictionary, screen_pos: Vector2) -> void:
 			elif mv.is_int() and mv.is_prime():
 				val_str += " ★ℙ" if nerdy else " ★ Unbreakable"
 
-			var row := HBoxContainer.new()
-			row.mouse_filter = Control.MOUSE_FILTER_IGNORE
-			row.add_theme_constant_override("separation", 8)
-			_rows_box.add_child(row)
-
 			var lane := str(entry.get("lane", ""))
 			var lane_prefix := ("[%s] " % lane.to_upper()) if (lane == "x" or lane == "y") else ""
+			var full_val_str := "%s%s" % [lane_prefix, val_str]
+			var meta_str := ("%s · c=%d" % [_kind_name(mv.kind, true), mv.complexity]) if nerdy else ("%s · Steps: %d" % [_kind_name(mv.kind, false), mv.complexity])
 
-			var v_lbl := Label.new()
-			v_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
-			v_lbl.text = "%s%s" % [lane_prefix, val_str]
-			v_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-			v_lbl.add_theme_font_size_override("font_size", 11)
-			v_lbl.add_theme_color_override("font_color", val_col)
-			row.add_child(v_lbl)
+			var slot: Dictionary = _row_pool[used_rows]
+			var row: HBoxContainer = slot["row"] as HBoxContainer
+			var v_lbl: Label = slot["val_lbl"] as Label
+			var meta_lbl: Label = slot["meta_lbl"] as Label
 
-			var meta_lbl := Label.new()
-			meta_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
-			if nerdy:
-				meta_lbl.text = "%s · c=%d" % [_kind_name(mv.kind, true), mv.complexity]
-			else:
-				meta_lbl.text = "%s · Steps: %d" % [_kind_name(mv.kind, false), mv.complexity]
-			meta_lbl.add_theme_font_size_override("font_size", 10)
-			meta_lbl.add_theme_color_override("font_color", COLOR_MUTED)
-			row.add_child(meta_lbl)
+			if not row.visible:
+				row.visible = true
+				layout_changed = true
+			if full_val_str != str(slot["last_val_text"]):
+				slot["last_val_text"] = full_val_str
+				v_lbl.text = full_val_str
+				layout_changed = true
+			var prev_col: Color = slot["last_val_col"]
+			if val_col != prev_col:
+				slot["last_val_col"] = val_col
+				v_lbl.add_theme_color_override("font_color", val_col)
+			if meta_str != str(slot["last_meta_text"]):
+				slot["last_meta_text"] = meta_str
+				meta_lbl.text = meta_str
+				layout_changed = true
 
+			used_rows += 1
+
+	for i in range(used_rows, MAX_ITEM_ROWS):
+		var slot: Dictionary = _row_pool[i]
+		var row: HBoxContainer = slot["row"] as HBoxContainer
+		if row.visible:
+			row.visible = false
+			layout_changed = true
+
+	if used_rows != _last_visible_rows:
+		_last_visible_rows = used_rows
+		layout_changed = true
+
+	var was_hidden := not visible
 	visible = true
-	reset_size()
+	if layout_changed or was_hidden:
+		reset_size()
 	_position_near(screen_pos)
+
+
+func reposition(screen_pos: Vector2) -> void:
+	if visible:
+		_position_near(screen_pos)
 
 
 func hide_tooltip() -> void:

@@ -15,9 +15,109 @@ var research_manager: ResearchManager = null
 var last_result_str: String = ""
 var _halted_on_error: bool = false
 
+# Cached static interior geometry (rebuilt on setup/tier change)
+var _formula_cache_ready: bool = false
+var _cached_screen_rect: Rect2 = Rect2()
+var _cached_screen_poly: PackedVector2Array = PackedVector2Array()
+var _cached_screen_outline: PackedVector2Array = PackedVector2Array()
+var _cached_bar_rect: Rect2 = Rect2()
+var _cached_bus_traces: Array[Dictionary] = []
+var _cached_tier_pips: Array[Dictionary] = []
+var _cached_expr_clean: String = "f(a,b)"
+
 
 func _on_setup() -> void:
+	_rebuild_formula_draw_cache(_cached_well_rect)
 	compile_expression(expression)
+
+
+func _rebuild_formula_draw_cache(well_rect: Rect2) -> void:
+	var fp := get_effective_footprint()
+	var half := Vector2(fp) * (float(TILE_SIZE) * 0.5)
+	var pad_x := 6.0 if fp.x <= 3 else 7.5
+	var top_pad := 7.2 if fp.x <= 3 else 8.5
+	var bot_pad := 3.5 if fp.x <= 3 else 5.0
+	_cached_screen_rect = Rect2(
+		well_rect.position.x + pad_x,
+		well_rect.position.y + top_pad,
+		well_rect.size.x - pad_x * 2.0,
+		well_rect.size.y - top_pad - bot_pad
+	)
+	_cached_screen_poly = ThemePal.rounded_rect_points(_cached_screen_rect, 2.2, 4)
+	_cached_screen_outline = _make_closed_polyline(_cached_screen_poly)
+
+	var bar_margin := 2.2
+	_cached_bar_rect = Rect2(
+		_cached_screen_rect.position.x + bar_margin,
+		_cached_screen_rect.end.y - 3.2,
+		_cached_screen_rect.size.x - bar_margin * 2.0,
+		1.8
+	)
+
+	_cached_bus_traces.clear()
+	if definition != null:
+		var in_idx := 0
+		for i in range(definition.ports.size()):
+			var p := definition.ports[i]
+			var lt := get_port_local_tile(i)
+			var facing := get_port_world_facing(i)
+			var fvec := Vector2(facing)
+			var tile_center := -half + (Vector2(lt) + Vector2(0.5, 0.5)) * float(TILE_SIZE)
+			var port_inner := tile_center + fvec * (float(TILE_SIZE) * 0.5 - 4.2)
+			var clamped_target := Vector2(
+				clampf(port_inner.x, _cached_screen_rect.position.x, _cached_screen_rect.end.x),
+				clampf(port_inner.y, _cached_screen_rect.position.y, _cached_screen_rect.end.y)
+			)
+			var is_in := (p.role == PortDef.Role.INPUT)
+			_cached_bus_traces.append({
+				"port_idx": i,
+				"is_input": is_in,
+				"in_idx": in_idx,
+				"port_inner": port_inner,
+				"clamped_target": clamped_target,
+			})
+			if is_in:
+				in_idx += 1
+
+	_rebuild_tier_pips(well_rect)
+	_refresh_expr_clean()
+	_formula_cache_ready = true
+
+
+func _rebuild_tier_pips(well_rect: Rect2) -> void:
+	_cached_tier_pips.clear()
+	var sc := _cached_screen_rect.get_center()
+	var pip_count := clampi(tier, 1, 3)
+	var pip_spacing := 6.5
+	var pip_y := well_rect.position.y + 3.6
+	var pip_start_x := sc.x - float(pip_count - 1) * pip_spacing * 0.5
+	for k in range(pip_count):
+		var px := pip_start_x + float(k) * pip_spacing
+		var pp := Vector2(px, pip_y)
+		var pip_d := PackedVector2Array([
+			pp + Vector2(0.0, -1.7),
+			pp + Vector2(2.1, 0.0),
+			pp + Vector2(0.0, 1.7),
+			pp + Vector2(-2.1, 0.0),
+		])
+		_cached_tier_pips.append({"pos": pp, "poly": pip_d})
+
+
+func _refresh_expr_clean() -> void:
+	var fp := get_effective_footprint()
+	var max_chars := 7 if fp.x <= 3 else 11
+	var expr_clean := expression.strip_edges().replace(" ", "")
+	if expr_clean == "":
+		expr_clean = "f(a,b)"
+	elif expr_clean.length() > max_chars:
+		expr_clean = expr_clean.left(max_chars - 1) + "…"
+	_cached_expr_clean = expr_clean
+
+
+func _notify_compute_changed() -> void:
+	var p := get_parent()
+	if p != null and p.has_method("invalidate_compute_cache"):
+		p.invalidate_compute_cache()
 
 
 func apply_config(cfg: Dictionary) -> void:
@@ -66,12 +166,14 @@ func compile_expression(expr: String, allowed_ops: Array[StringName] = []) -> Fo
 			eff_ops = research_manager.get_unlocked_formula_ops()
 
 	program = FormulaCompiler.compile(expression, max_vars, eff_cap, eff_ops)
+	_refresh_expr_clean()
 	if not program.is_valid:
 		status = Status.ERROR
 		status_message = program.error_message
 	else:
 		status = Status.IDLE
 		status_message = ""
+	_notify_compute_changed()
 	queue_redraw()
 	return program
 
@@ -175,7 +277,7 @@ func _on_sim_tick(_tick: int, efficiency: float) -> void:
 
 	if result.is_error():
 		status = Status.ERROR
-		status_message = ThemePal.format_error_hiccup(result, ThemePal.is_nerdy_mode(self))
+		status_message = ThemePal.format_error_hiccup(result, BuildingBase.cached_nerdy_mode)
 		if error_policy == POLICY_HALT:
 			_halted_on_error = true
 			_redraw_dirty = true
@@ -202,73 +304,43 @@ func _get_normalized_cycle_progress() -> float:
 
 
 func _draw_machine_interior(well_rect: Rect2, accent: Color, font: Font) -> void:
+	if not _formula_cache_ready:
+		_rebuild_formula_draw_cache(well_rect)
 	var fp := get_effective_footprint()
-	var half := Vector2(fp) * (float(TILE_SIZE) * 0.5)
 	var flash := clampf(_emit_flash, 0.0, 1.0)
 	var is_valid_prog := (program != null and program.is_valid and not _halted_on_error)
 	var screen_accent := accent if is_valid_prog else ThemePal.STATUS_ERROR
-
-	# Luminous Amethyst Display Screen rect
-	var pad_x := 6.0 if fp.x <= 3 else 7.5
-	var top_pad := 7.2 if fp.x <= 3 else 8.5
-	var bot_pad := 3.5 if fp.x <= 3 else 5.0
-	var screen_rect := Rect2(
-		well_rect.position.x + pad_x,
-		well_rect.position.y + top_pad,
-		well_rect.size.x - pad_x * 2.0,
-		well_rect.size.y - top_pad - bot_pad
-	)
+	var screen_rect := _cached_screen_rect
 	var sc := screen_rect.get_center()
 
-	# Subtle bus traces from each port edge into the display screen
-	if definition != null:
-		var in_idx := 0
-		for i in range(definition.ports.size()):
-			var p := definition.ports[i]
-			var lt := get_port_local_tile(i)
-			var facing := get_port_world_facing(i)
-			var fvec := Vector2(facing)
-			var tile_center := -half + (Vector2(lt) + Vector2(0.5, 0.5)) * float(TILE_SIZE)
-			var port_inner := tile_center + fvec * (float(TILE_SIZE) * 0.5 - 4.2)
-			var clamped_target := Vector2(
-				clampf(port_inner.x, screen_rect.position.x, screen_rect.end.x),
-				clampf(port_inner.y, screen_rect.position.y, screen_rect.end.y)
-			)
-			var trace_col := Color(0.24, 0.34, 0.48, 0.35)
-			if p.role == PortDef.Role.INPUT:
-				var used := (program != null and program.is_valid and (program.used_vars_mask & (1 << in_idx)) != 0)
-				if used:
-					var in_buf: Array = input_buffers[i]
-					var has_buf: bool = not in_buf.is_empty()
-					var boost := 0.35 if has_buf else 0.0
-					trace_col = Color(ThemePal.PORT_INPUT.r, ThemePal.PORT_INPUT.g, ThemePal.PORT_INPUT.b, 0.55 + boost)
-				in_idx += 1
-			else:
-				trace_col = Color(ThemePal.PORT_OUTPUT.r, ThemePal.PORT_OUTPUT.g, ThemePal.PORT_OUTPUT.b, 0.55 + 0.40 * flash)
-			draw_line(port_inner, clamped_target, trace_col, 1.2)
-			draw_circle(clamped_target, 1.2, trace_col)
+	# Subtle bus traces from each port edge into the display screen (precomputed endpoints)
+	var mask := program.used_vars_mask if (program != null and program.is_valid) else 0
+	for tr in _cached_bus_traces:
+		var trace_col := Color(0.24, 0.34, 0.48, 0.35)
+		if tr["is_input"]:
+			if (mask & (1 << int(tr["in_idx"]))) != 0:
+				var in_buf: Array = input_buffers[int(tr["port_idx"])]
+				var boost := 0.35 if not in_buf.is_empty() else 0.0
+				trace_col = Color(ThemePal.PORT_INPUT.r, ThemePal.PORT_INPUT.g, ThemePal.PORT_INPUT.b, 0.55 + boost)
+		else:
+			trace_col = Color(ThemePal.PORT_OUTPUT.r, ThemePal.PORT_OUTPUT.g, ThemePal.PORT_OUTPUT.b, 0.55 + 0.40 * flash)
+		draw_line(tr["port_inner"], tr["clamped_target"], trace_col, 1.2)
+		draw_circle(tr["clamped_target"], 1.2, trace_col)
 
-	# Glowing Tier Pips (I / II / III) along top of well
-	var pip_count := clampi(tier, 1, 3)
-	var pip_spacing := 6.5
-	var pip_y := well_rect.position.y + 3.6
-	var pip_start_x := sc.x - float(pip_count - 1) * pip_spacing * 0.5
-	for k in range(pip_count):
-		var px := pip_start_x + float(k) * pip_spacing
-		var pp := Vector2(px, pip_y)
-		draw_circle(pp, 2.5, Color(accent.r, accent.g, accent.b, 0.24))
-		var pip_d := PackedVector2Array([
-			pp + Vector2(0.0, -1.7),
-			pp + Vector2(2.1, 0.0),
-			pp + Vector2(0.0, 1.7),
-			pp + Vector2(-2.1, 0.0),
-		])
-		draw_colored_polygon(pip_d, accent.lightened(0.25 + 0.25 * flash))
+	# Glowing Tier Pips (I / II / III) along top of well (cached polygons)
+	if _cached_tier_pips.size() != clampi(tier, 1, 3):
+		_rebuild_tier_pips(well_rect)
+	var pip_glow := Color(accent.r, accent.g, accent.b, 0.24)
+	var pip_fill := accent.lightened(0.25 + 0.25 * flash)
+	for pip in _cached_tier_pips:
+		draw_circle(pip["pos"], 2.5, pip_glow)
+		draw_colored_polygon(pip["poly"], pip_fill)
 
-	# Display Screen housing
+	# Display Screen housing (cached polygon + outline)
 	var screen_fill := Color(0.03, 0.045, 0.10, 0.98).lerp(screen_accent, 0.12 * flash)
 	var screen_border := screen_accent.lightened(0.25 * flash)
-	_draw_rounded_rect(screen_rect, 2.2, screen_fill, Color(screen_border.r, screen_border.g, screen_border.b, 0.82), 1.0)
+	draw_colored_polygon(_cached_screen_poly, screen_fill)
+	draw_polyline(_cached_screen_outline, Color(screen_border.r, screen_border.g, screen_border.b, 0.82), 1.0, true)
 
 	# Subtle inner top glass glint
 	draw_line(
@@ -280,20 +352,14 @@ func _draw_machine_interior(well_rect: Rect2, accent: Color, font: Font) -> void
 
 	# Active formula expression & live output readout
 	if font != null:
-		var max_chars := 7 if fp.x <= 3 else 11
-		var expr_clean := expression.strip_edges().replace(" ", "")
-		if expr_clean == "":
-			expr_clean = "f(a,b)"
-		elif expr_clean.length() > max_chars:
-			expr_clean = expr_clean.left(max_chars - 1) + "…"
 		var expr_size := 7 if fp.x <= 3 else 8
 		var expr_y := screen_rect.position.y + screen_rect.size.y * 0.34
-		_draw_centered_text(font, Vector2(sc.x, expr_y), expr_clean, expr_size, ThemePal.TEXT_PRIMARY, false)
+		_draw_centered_text(font, Vector2(sc.x, expr_y), _cached_expr_clean, expr_size, ThemePal.TEXT_PRIMARY, false)
 
 		var sub_txt := ""
 		var sub_col := accent.lightened(0.32)
 		if not is_valid_prog:
-			sub_txt = "ERR" if ThemePal.is_nerdy_mode(self) else "FIX?"
+			sub_txt = "ERR" if BuildingBase.cached_nerdy_mode else "FIX?"
 			sub_col = ThemePal.STATUS_ERROR
 		elif last_result_str != "":
 			sub_txt = "⇒ " + last_result_str.left(6)
@@ -307,13 +373,7 @@ func _draw_machine_interior(well_rect: Rect2, accent: Color, font: Font) -> void
 		_draw_centered_text(font, Vector2(sc.x, sub_y), sub_txt, 6 if fp.x <= 3 else 7, sub_col, false)
 
 	# Sweeping synthesis progress bar along bottom inner edge of screen
-	var bar_margin := 2.2
-	var bar_rect := Rect2(
-		screen_rect.position.x + bar_margin,
-		screen_rect.end.y - 3.2,
-		screen_rect.size.x - bar_margin * 2.0,
-		1.8
-	)
+	var bar_rect := _cached_bar_rect
 	draw_rect(bar_rect, Color(screen_accent.r, screen_accent.g, screen_accent.b, 0.16), true)
 	if _visual_progress > 0.01:
 		var fill_w := bar_rect.size.x * clampf(_visual_progress, 0.0, 1.0)

@@ -106,13 +106,58 @@ inline bool is_orthogonal_dir(Vector2i d) noexcept {
 	return (d.x != 0 && d.y == 0) || (d.x == 0 && d.y != 0);
 }
 
-inline int floor_div_chunk(int v, int chunk) noexcept {
-	int q = v / chunk;
-	int r = v % chunk;
-	if (r < 0) {
-		q -= 1;
+inline int floor_div16(int v) noexcept {
+	int q = v / 16;
+	int r = v % 16;
+	return (r < 0) ? (q - 1) : q;
+}
+
+inline BadgeStyle resolve_badge_style(const WireItem &itm, double anim_time) noexcept {
+	BadgeStyle style;
+	const MathValuePOD &val = itm.value;
+	switch (val.kind) {
+		case MathKind::ERROR: {
+			float pulse = 0.85f + 0.15f * static_cast<float>(std::sin(anim_time * 5.0));
+			style.fill = Color(BADGE_ERR_FILL.r * pulse, BADGE_ERR_FILL.g * pulse, BADGE_ERR_FILL.b * pulse, 1.0f);
+			style.rim = BADGE_ERR_RIM;
+			style.text = BADGE_ERR_TEXT;
+			style.is_error = true;
+			break;
+		}
+		case MathKind::FLOAT:
+			style.fill = BADGE_FLT_FILL;
+			style.rim = BADGE_FLT_RIM;
+			style.text = BADGE_FLT_TEXT;
+			break;
+		case MathKind::RATIONAL:
+			style.fill = BADGE_RAT_FILL;
+			style.rim = BADGE_RAT_RIM;
+			style.text = BADGE_RAT_TEXT;
+			break;
+		case MathKind::INT:
+			if (val.rat.num < 0) {
+				style.fill = BADGE_NEG_FILL;
+				style.rim = BADGE_NEG_RIM;
+				style.text = BADGE_NEG_TEXT;
+			} else if (val.rat.num >= 10) {
+				bool prime = itm.cached_is_prime;
+				style.fill = BADGE_INT_FILL;
+				style.rim = prime ? BADGE_PRIME_RIM : BADGE_INT_RIM;
+				style.text = prime ? BADGE_PRIME_TEXT : BADGE_INT_TEXT;
+				style.is_prime_gold = prime;
+			} else {
+				style.fill = BADGE_DIGIT_FILL;
+				style.rim = BADGE_DIGIT_RIM;
+				style.text = BADGE_DIGIT_TEXT;
+			}
+			break;
+		default:
+			style.fill = BADGE_DIGIT_FILL;
+			style.rim = BADGE_DIGIT_RIM;
+			style.text = BADGE_DIGIT_TEXT;
+			break;
 	}
-	return q;
+	return style;
 }
 
 } // namespace
@@ -128,6 +173,8 @@ FastWireSystem::FastWireSystem() :
 				Vector2i(0, -1),
 				Vector2i(1, -1),
 		}) {
+	pending_deliveries.reserve(64);
+	_sim_order.reserve(256);
 }
 
 FastWireSystem::~FastWireSystem() = default;
@@ -218,14 +265,23 @@ void FastWireSystem::ensure_cached_font() {
 	}
 	if (cached_font.is_valid() && !font_checked) {
 		font_has_empty_set = cached_font->has_char(0x2205);
+		if (font_has_empty_set) {
+			cached_empty_set_str = String::chr(0x2205);
+		}
 		font_checked = true;
 	}
 }
 
 void FastWireSystem::_process(double /*delta*/) {
 	Transform2D ct = get_canvas_transform();
-	if (ct != last_canvas_transform || visual_dirty) {
+	const bool camera_moved = (ct != last_canvas_transform);
+	const bool anim_advanced = (anim_time != last_proc_anim_time);
+	if (!camera_moved && !anim_advanced && active_wires.empty() && !is_previewing && preview_points.is_empty() && !visual_dirty) {
+		return;
+	}
+	if (camera_moved || anim_advanced || visual_dirty) {
 		last_canvas_transform = ct;
+		last_proc_anim_time = anim_time;
 		visual_dirty = false;
 		queue_redraw();
 	}
@@ -271,7 +327,7 @@ double FastWireSystem::cell_travel_rate(const WireCell &cell) noexcept {
 }
 
 Vector2i FastWireSystem::tile_to_chunk(Vector2i tile) noexcept {
-	return Vector2i(floor_div_chunk(tile.x, CHUNK_SIZE), floor_div_chunk(tile.y, CHUNK_SIZE));
+	return Vector2i(floor_div16(tile.x), floor_div16(tile.y));
 }
 
 bool FastWireSystem::is_prime_i64(int64_t n) noexcept {
@@ -397,6 +453,25 @@ String FastWireSystem::format_value_short(const MathValuePOD &v, int max_chars) 
 	return s.substr(0, max_chars);
 }
 
+void FastWireSystem::populate_item_cache(WireItem &itm) {
+	if (!itm.label_dirty) {
+		return;
+	}
+	itm.cached_is_prime = (itm.value.kind == MathKind::INT && itm.value.rat.num >= 10 && is_prime_i64(itm.value.rat.num));
+	if (itm.value.kind == MathKind::ERROR) {
+		itm.cached_label = String("ERR");
+		itm.cached_label_short = itm.cached_label;
+	} else {
+		itm.cached_label = format_value_short(itm.value, 5);
+		if (itm.cached_label.length() <= 3) {
+			itm.cached_label_short = itm.cached_label;
+		} else {
+			itm.cached_label_short = format_value_short(itm.value, 3);
+		}
+	}
+	itm.label_dirty = false;
+}
+
 Color FastWireSystem::tier_fill_color(uint8_t tier) noexcept {
 	switch (tier) {
 		case 1:
@@ -453,7 +528,7 @@ Color FastWireSystem::value_badge_color(const MathValuePOD &v, double anim_t) no
 
 void FastWireSystem::chunk_insert(Vector2i tile) {
 	Vector2i ck = tile_to_chunk(tile);
-	auto &vec = chunks[ck];
+	auto &vec = chunk_map[ck];
 	for (const Vector2i &existing : vec) {
 		if (existing == tile) {
 			return;
@@ -464,8 +539,8 @@ void FastWireSystem::chunk_insert(Vector2i tile) {
 
 void FastWireSystem::chunk_remove(Vector2i tile) {
 	Vector2i ck = tile_to_chunk(tile);
-	auto it = chunks.find(ck);
-	if (it == chunks.end()) {
+	auto it = chunk_map.find(ck);
+	if (it == chunk_map.end()) {
 		return;
 	}
 	auto &vec = it->second;
@@ -477,8 +552,43 @@ void FastWireSystem::chunk_remove(Vector2i tile) {
 		}
 	}
 	if (vec.empty()) {
-		chunks.erase(it);
+		chunk_map.erase(it);
 	}
+}
+
+void FastWireSystem::mark_wire_active(Vector2i tile) {
+	if (active_wires.insert(tile).second) {
+		_active_order_dirty = true;
+	}
+}
+
+void FastWireSystem::unmark_wire_active(Vector2i tile) {
+	if (active_wires.erase(tile) > 0) {
+		_active_order_dirty = true;
+	}
+}
+
+void FastWireSystem::clear_active_wires() {
+	if (!active_wires.empty() || !_sim_order.empty()) {
+		active_wires.clear();
+		_sim_order.clear();
+		_active_order_dirty = false;
+	}
+}
+
+void FastWireSystem::refresh_sim_order() {
+	if (!_active_order_dirty) {
+		return;
+	}
+	_sim_order.clear();
+	if (_sim_order.capacity() < active_wires.size()) {
+		_sim_order.reserve(active_wires.size());
+	}
+	for (const Vector2i &t : active_wires) {
+		_sim_order.push_back(t);
+	}
+	std::sort(_sim_order.begin(), _sim_order.end(), tile_less);
+	_active_order_dirty = false;
 }
 
 void FastWireSystem::advance_cell_tp_buckets(WireCell &cell, uint64_t current_bucket) noexcept {
@@ -691,11 +801,28 @@ void FastWireSystem::set_port_can_accept(int64_t building_id, int32_t port_idx, 
 }
 
 Array FastWireSystem::drain_deliveries() {
-	if (pending_deliveries.is_empty()) {
+	if (pending_deliveries.empty()) {
 		return Array();
 	}
-	Array out = pending_deliveries;
-	pending_deliveries = Array();
+	Array out;
+	out.resize(static_cast<int64_t>(pending_deliveries.size()));
+	for (size_t i = 0; i < pending_deliveries.size(); i++) {
+		const PendingDelivery &pd = pending_deliveries[i];
+		Array delivery;
+		delivery.resize(10);
+		delivery[0] = pd.building_id;
+		delivery[1] = pd.port_idx;
+		delivery[2] = static_cast<int>(pd.value.kind);
+		delivery[3] = pd.value.get_num();
+		delivery[4] = pd.value.get_den();
+		delivery[5] = pd.value.get_fval();
+		delivery[6] = static_cast<int>(pd.value.err);
+		delivery[7] = static_cast<int>(pd.value.complexity);
+		delivery[8] = pd.tile.x;
+		delivery[9] = pd.tile.y;
+		out[static_cast<int64_t>(i)] = delivery;
+	}
+	pending_deliveries.clear();
 	return out;
 }
 
@@ -721,11 +848,10 @@ PackedVector2Array FastWireSystem::get_bezier_points(Vector2 p0, Vector2 p1, Vec
 }
 
 void FastWireSystem::trigger_cache_update(WireCell &cell) {
-	if (cell.type != WIRE_CLASSIC) {
+	if (cell.type != WIRE_CLASSIC && cell.type != WIRE_JUNCTION) {
 		return;
 	}
 
-	cell.cache_in_dir = cell.dir;
 	auto neighbor_feeds_into = [this](Vector2i tile, Vector2i test_dir) -> bool {
 		Vector2i neighbor = tile - test_dir;
 		auto it = wire_grid.find(neighbor);
@@ -749,6 +875,19 @@ void FastWireSystem::trigger_cache_update(WireCell &cell) {
 		return false;
 	};
 
+	if (cell.type == WIRE_JUNCTION) {
+		uint8_t mask = 0;
+		for (size_t i = 0; i < WIRE_DIRS.size(); i++) {
+			if (neighbor_feeds_into(cell.tile, WIRE_DIRS[i])) {
+				mask |= static_cast<uint8_t>(1U << i);
+			}
+		}
+		cell.cache_in_mask = mask;
+		return;
+	}
+
+	cell.cache_in_dir = cell.dir;
+
 	// Prefer straight incoming neighbor first so straight runs never kink unnecessarily
 	if (neighbor_feeds_into(cell.tile, cell.dir)) {
 		cell.cache_in_dir = cell.dir;
@@ -768,7 +907,14 @@ void FastWireSystem::trigger_cache_update(WireCell &cell) {
 	cell.cache_p0 = center - Vector2(cell.cache_in_dir) * 8.0f;
 	cell.cache_p1 = center;
 	cell.cache_p2 = center + Vector2(cell.dir) * 8.0f;
-	cell.cache_pts = get_bezier_points(cell.cache_p0, cell.cache_p1, cell.cache_p2, 6);
+	if (cell.cache_in_dir == cell.dir) {
+		cell.cache_pts.resize(2);
+		Vector2 *dst = cell.cache_pts.ptrw();
+		dst[0] = cell.cache_p0;
+		dst[1] = cell.cache_p2;
+	} else {
+		cell.cache_pts = get_bezier_points(cell.cache_p0, cell.cache_p1, cell.cache_p2, 4);
+	}
 	cell.cache_arrow_pos = cell.cache_p0 * 0.25f + cell.cache_p1 * 0.5f + cell.cache_p2 * 0.25f;
 
 	Vector2 tangent = cell.cache_p2 - cell.cache_p0;
@@ -795,15 +941,15 @@ void FastWireSystem::notify_grid_changed(Vector2i t) {
 
 void FastWireSystem::sync_active_flag(const WireCell &cell) {
 	if (cell.has_any_item()) {
-		active_wires.insert(cell.tile);
+		mark_wire_active(cell.tile);
 	} else {
-		active_wires.erase(cell.tile);
+		unmark_wire_active(cell.tile);
 	}
 }
 
 // Item transport & stepping
 
-bool FastWireSystem::accept_item_internal(Vector2i tile, Vector2i from_dir, const MathValuePOD &val, float initial_progress) {
+bool FastWireSystem::accept_item_internal(Vector2i tile, Vector2i from_dir, WireItem &src_item, float initial_progress) {
 	auto it = wire_grid.find(tile);
 	if (it == wire_grid.end()) {
 		return false;
@@ -811,15 +957,29 @@ bool FastWireSystem::accept_item_internal(Vector2i tile, Vector2i from_dir, cons
 	WireCell &cell = it->second;
 	float clamped_prog = std::clamp(initial_progress, 0.0f, 0.99f);
 
+	auto transfer_into = [&](WireItem &dst, Vector2i move_dir) {
+		dst.value = src_item.value;
+		dst.progress = clamped_prog;
+		dst.move_dir = move_dir;
+		if (src_item.label_dirty) {
+			dst.label_dirty = true;
+			populate_item_cache(dst);
+		} else {
+			dst.cached_label = std::move(src_item.cached_label);
+			dst.cached_label_short = std::move(src_item.cached_label_short);
+			dst.cached_is_prime = src_item.cached_is_prime;
+			dst.label_dirty = false;
+			src_item.label_dirty = true;
+		}
+	};
+
 	if (cell.type == WIRE_CLASSIC) {
 		if (cell.has_item) {
 			return false;
 		}
 		cell.has_item = true;
-		cell.item.value = val;
-		cell.item.progress = clamped_prog;
-		cell.item.move_dir = (from_dir == Vector2i(0, 0)) ? cell.dir : sanitize_dir(from_dir);
-		active_wires.insert(tile);
+		transfer_into(cell.item, (from_dir == Vector2i(0, 0)) ? cell.dir : sanitize_dir(from_dir));
+		mark_wire_active(tile);
 		return true;
 	}
 
@@ -829,10 +989,8 @@ bool FastWireSystem::accept_item_internal(Vector2i tile, Vector2i from_dir, cons
 				return false;
 			}
 			cell.has_x_item = true;
-			cell.x_item.value = val;
-			cell.x_item.progress = clamped_prog;
-			cell.x_item.move_dir = Vector2i((from_dir.x > 0) ? 1 : -1, 0);
-			active_wires.insert(tile);
+			transfer_into(cell.x_item, Vector2i((from_dir.x > 0) ? 1 : -1, 0));
+			mark_wire_active(tile);
 			return true;
 		}
 		if (from_dir.x == 0 && from_dir.y != 0) {
@@ -840,10 +998,8 @@ bool FastWireSystem::accept_item_internal(Vector2i tile, Vector2i from_dir, cons
 				return false;
 			}
 			cell.has_y_item = true;
-			cell.y_item.value = val;
-			cell.y_item.progress = clamped_prog;
-			cell.y_item.move_dir = Vector2i(0, (from_dir.y > 0) ? 1 : -1);
-			active_wires.insert(tile);
+			transfer_into(cell.y_item, Vector2i(0, (from_dir.y > 0) ? 1 : -1));
+			mark_wire_active(tile);
 			return true;
 		}
 		return false;
@@ -859,12 +1015,9 @@ bool FastWireSystem::accept_item_internal(Vector2i tile, Vector2i from_dir, cons
 				return false;
 			}
 		}
-		WireItem new_itm;
-		new_itm.value = val;
-		new_itm.progress = clamped_prog;
-		new_itm.move_dir = clean_from;
-		cell.items.push_back(new_itm);
-		active_wires.insert(tile);
+		cell.items.emplace_back();
+		transfer_into(cell.items.back(), clean_from);
+		mark_wire_active(tile);
 		return true;
 	}
 
@@ -873,15 +1026,17 @@ bool FastWireSystem::accept_item_internal(Vector2i tile, Vector2i from_dir, cons
 
 bool FastWireSystem::accept_math_item(
 		Vector2i tile, Vector2i from_dir, int kind, int64_t num, int64_t den, double fval, int err, int complexity) {
-	MathValuePOD pod = MathValuePOD::make(kind, num, den, fval, err, complexity);
-	if (accept_item_internal(tile, from_dir, pod, 0.0f)) {
+	WireItem incoming;
+	incoming.value = MathValuePOD::make(kind, num, den, fval, err, complexity);
+	incoming.label_dirty = true;
+	if (accept_item_internal(tile, from_dir, incoming, 0.0f)) {
 		mark_dirty();
 		return true;
 	}
 	return false;
 }
 
-bool FastWireSystem::try_deliver_or_transfer(Vector2i next_t, Vector2i move_dir, const MathValuePOD &val, double rem_time) {
+bool FastWireSystem::try_deliver_or_transfer(Vector2i next_t, Vector2i move_dir, WireItem &src_item, double rem_time) {
 	// 1. Check C++ PortBinding registry first (ZERO GDScript callbacks!)
 	auto pit = port_bindings.find(next_t);
 	if (pit != port_bindings.end()) {
@@ -890,19 +1045,12 @@ bool FastWireSystem::try_deliver_or_transfer(Vector2i next_t, Vector2i move_dir,
 			if (b.facing_dir == Vector2i(0, 0) || move_dir == -b.facing_dir) {
 				matched_any_dir = true;
 				if (b.can_accept) {
-					Array delivery;
-					delivery.resize(10);
-					delivery[0] = b.building_id;
-					delivery[1] = b.port_idx;
-					delivery[2] = static_cast<int>(val.kind);
-					delivery[3] = val.get_num();
-					delivery[4] = val.get_den();
-					delivery[5] = val.get_fval();
-					delivery[6] = static_cast<int>(val.err);
-					delivery[7] = static_cast<int>(val.complexity);
-					delivery[8] = next_t.x;
-					delivery[9] = next_t.y;
-					pending_deliveries.push_back(delivery);
+					PendingDelivery pd;
+					pd.building_id = b.building_id;
+					pd.port_idx = b.port_idx;
+					pd.value = src_item.value;
+					pd.tile = next_t;
+					pending_deliveries.push_back(pd);
 					return true;
 				}
 			}
@@ -919,13 +1067,13 @@ bool FastWireSystem::try_deliver_or_transfer(Vector2i next_t, Vector2i move_dir,
 	}
 	double next_rate = cell_travel_rate(wit->second);
 	float init_prog = static_cast<float>(std::clamp(rem_time * next_rate, 0.0, 0.99));
-	return accept_item_internal(next_t, move_dir, val, init_prog);
+	return accept_item_internal(next_t, move_dir, src_item, init_prog);
 }
 
 bool FastWireSystem::push_items_for_cell(Vector2i tile) {
 	auto it = wire_grid.find(tile);
 	if (it == wire_grid.end()) {
-		active_wires.erase(tile);
+		unmark_wire_active(tile);
 		return false;
 	}
 	WireCell &cell = it->second;
@@ -937,10 +1085,10 @@ bool FastWireSystem::push_items_for_cell(Vector2i tile) {
 		}
 		double rem_time = std::max(0.0, static_cast<double>(cell.item.progress - 1.0f)) / rate;
 		Vector2i next_t = cell.tile + cell.dir;
-		if (try_deliver_or_transfer(next_t, cell.dir, cell.item.value, rem_time)) {
+		if (try_deliver_or_transfer(next_t, cell.dir, cell.item, rem_time)) {
 			record_cell_throughput(cell);
 			cell.has_item = false;
-			active_wires.erase(tile);
+			unmark_wire_active(tile);
 			return true;
 		}
 		return false;
@@ -951,7 +1099,7 @@ bool FastWireSystem::push_items_for_cell(Vector2i tile) {
 		if (cell.has_x_item && cell.x_item.progress >= 1.0f) {
 			double rem_time = std::max(0.0, static_cast<double>(cell.x_item.progress - 1.0f)) / rate;
 			Vector2i next_t = cell.tile + cell.x_item.move_dir;
-			if (try_deliver_or_transfer(next_t, cell.x_item.move_dir, cell.x_item.value, rem_time)) {
+			if (try_deliver_or_transfer(next_t, cell.x_item.move_dir, cell.x_item, rem_time)) {
 				record_cell_throughput(cell);
 				cell.has_x_item = false;
 				moved = true;
@@ -960,14 +1108,14 @@ bool FastWireSystem::push_items_for_cell(Vector2i tile) {
 		if (cell.has_y_item && cell.y_item.progress >= 1.0f) {
 			double rem_time = std::max(0.0, static_cast<double>(cell.y_item.progress - 1.0f)) / rate;
 			Vector2i next_t = cell.tile + cell.y_item.move_dir;
-			if (try_deliver_or_transfer(next_t, cell.y_item.move_dir, cell.y_item.value, rem_time)) {
+			if (try_deliver_or_transfer(next_t, cell.y_item.move_dir, cell.y_item, rem_time)) {
 				record_cell_throughput(cell);
 				cell.has_y_item = false;
 				moved = true;
 			}
 		}
 		if (!cell.has_x_item && !cell.has_y_item) {
-			active_wires.erase(tile);
+			unmark_wire_active(tile);
 		}
 		return moved;
 	}
@@ -978,8 +1126,8 @@ bool FastWireSystem::push_items_for_cell(Vector2i tile) {
 		}
 		const size_t n_dirs = cell.dirs.size();
 		bool moved = false;
-		std::vector<size_t> to_remove;
-		to_remove.reserve(cell.items.size());
+		size_t to_remove[8];
+		size_t to_remove_count = 0;
 
 		for (size_t i = 0; i < cell.items.size(); i++) {
 			WireItem &itm = cell.items[i];
@@ -996,9 +1144,11 @@ bool FastWireSystem::push_items_for_cell(Vector2i tile) {
 					continue;
 				}
 				Vector2i next_t = cell.tile + try_dir;
-				if (try_deliver_or_transfer(next_t, try_dir, itm.value, rem_time)) {
+				if (try_deliver_or_transfer(next_t, try_dir, itm, rem_time)) {
 					record_cell_throughput(cell);
-					to_remove.push_back(i);
+					if (to_remove_count < 8) {
+						to_remove[to_remove_count++] = i;
+					}
 					cell.rr_idx = (idx + 1) % static_cast<int>(n_dirs);
 					moved = true;
 					break;
@@ -1006,11 +1156,11 @@ bool FastWireSystem::push_items_for_cell(Vector2i tile) {
 			}
 		}
 
-		for (int i = static_cast<int>(to_remove.size()) - 1; i >= 0; i--) {
+		for (int i = static_cast<int>(to_remove_count) - 1; i >= 0; i--) {
 			cell.items.erase(cell.items.begin() + static_cast<std::ptrdiff_t>(to_remove[static_cast<size_t>(i)]));
 		}
 		if (cell.items.empty()) {
-			active_wires.erase(tile);
+			unmark_wire_active(tile);
 		}
 		return moved;
 	}
@@ -1035,18 +1185,12 @@ void FastWireSystem::step_sim(double dt_seconds, double speed_mult) {
 		int substeps = std::clamp(static_cast<int>(std::ceil(eff_dt * 32.0)), 1, 16);
 		double sub_dt = eff_dt / static_cast<double>(substeps);
 
-		std::vector<Vector2i> keys;
-		keys.reserve(active_wires.size());
-
 		for (int s = 0; s < substeps; s++) {
-			keys.clear();
-			for (const Vector2i &t : active_wires) {
-				keys.push_back(t);
-			}
-			std::sort(keys.begin(), keys.end(), tile_less);
+			refresh_sim_order();
 
 			// 1. Advance item progress
-			for (const Vector2i &t : keys) {
+			bool any_ready = false;
+			for (const Vector2i &t : _sim_order) {
 				auto it = wire_grid.find(t);
 				if (it == wire_grid.end()) {
 					continue;
@@ -1056,32 +1200,44 @@ void FastWireSystem::step_sim(double dt_seconds, double speed_mult) {
 				if (cell.type == WIRE_CLASSIC) {
 					if (cell.has_item) {
 						cell.item.progress += delta_prog;
+						if (cell.item.progress >= 1.0f) {
+							any_ready = true;
+						}
 					}
 				} else if (cell.type == WIRE_CROSSING) {
 					if (cell.has_x_item) {
 						cell.x_item.progress += delta_prog;
+						if (cell.x_item.progress >= 1.0f) {
+							any_ready = true;
+						}
 					}
 					if (cell.has_y_item) {
 						cell.y_item.progress += delta_prog;
+						if (cell.y_item.progress >= 1.0f) {
+							any_ready = true;
+						}
 					}
 				} else if (cell.type == WIRE_JUNCTION) {
 					for (WireItem &itm : cell.items) {
 						itm.progress += delta_prog;
+						if (itm.progress >= 1.0f) {
+							any_ready = true;
+						}
 					}
 				}
+			}
+
+			if (!any_ready) {
+				continue;
 			}
 
 			// 2. Multi-pass deterministic downstream cascade
 			constexpr int MAX_CASCADES = 32;
 			for (int pass = 0; pass < MAX_CASCADES; pass++) {
 				bool moved_any = false;
-				keys.clear();
-				for (const Vector2i &t : active_wires) {
-					keys.push_back(t);
-				}
-				std::sort(keys.begin(), keys.end(), tile_less);
+				refresh_sim_order();
 
-				for (const Vector2i &t : keys) {
+				for (const Vector2i &t : _sim_order) {
 					if (push_items_for_cell(t)) {
 						moved_any = true;
 					}
@@ -1143,7 +1299,7 @@ void FastWireSystem::set_wire(Vector2i pos, Vector2i dir, int tier) {
 		cell.dir = clean_dir;
 		cell.tp_last_bucket = sim_tp_bucket;
 		wire_grid[pos] = cell;
-		active_wires.erase(pos);
+		unmark_wire_active(pos);
 		chunk_insert(pos);
 	}
 	notify_grid_changed(pos);
@@ -1202,7 +1358,7 @@ void FastWireSystem::set_junction(Vector2i pos, const Variant &dir_or_dirs, int 
 		cell.dirs = dirs;
 		cell.tp_last_bucket = sim_tp_bucket;
 		wire_grid[pos] = cell;
-		active_wires.erase(pos);
+		unmark_wire_active(pos);
 		chunk_insert(pos);
 	}
 	notify_grid_changed(pos);
@@ -1222,7 +1378,7 @@ void FastWireSystem::set_crossing(Vector2i pos, int tier) {
 		cell.tile = pos;
 		cell.tp_last_bucket = sim_tp_bucket;
 		wire_grid[pos] = cell;
-		active_wires.erase(pos);
+		unmark_wire_active(pos);
 		chunk_insert(pos);
 	}
 	notify_grid_changed(pos);
@@ -1251,7 +1407,7 @@ void FastWireSystem::remove_wire(Vector2i pos) {
 		return;
 	}
 	wire_grid.erase(it);
-	active_wires.erase(pos);
+	unmark_wire_active(pos);
 	chunk_remove(pos);
 	notify_grid_changed(pos);
 	mark_dirty();
@@ -1407,15 +1563,16 @@ int FastWireSystem::get_active_item_count() const {
 
 void FastWireSystem::clear() {
 	wire_grid.clear();
-	active_wires.clear();
-	chunks.clear();
+	clear_active_wires();
+	chunk_map.clear();
 	port_bindings.clear();
 	building_port_tiles.clear();
-	pending_deliveries = Array();
+	pending_deliveries.clear();
 	preview_points = Array();
 	is_previewing = false;
 	has_hover_tile = false;
 	anim_time = 0.0;
+	last_proc_anim_time = -1.0;
 	sim_tp_bucket = 0;
 	mark_dirty();
 }
@@ -1454,8 +1611,8 @@ Array FastWireSystem::serialize_wires() const {
 
 void FastWireSystem::deserialize_wires(const Array &data) {
 	wire_grid.clear();
-	active_wires.clear();
-	chunks.clear();
+	clear_active_wires();
+	chunk_map.clear();
 
 	for (int i = 0; i < data.size(); i++) {
 		Variant v = data[i];
@@ -1599,7 +1756,7 @@ void FastWireSystem::deserialize_items(const Array &data) {
 		cell.has_y_item = false;
 		cell.items.clear();
 	}
-	active_wires.clear();
+	clear_active_wires();
 
 	for (int i = 0; i < data.size(); i++) {
 		Variant v = data[i];
@@ -1613,14 +1770,16 @@ void FastWireSystem::deserialize_items(const Array &data) {
 		Vector2i tile(static_cast<int>(entry[0]), static_cast<int>(entry[1]));
 		float prog = std::clamp(static_cast<float>(static_cast<double>(entry[3])), 0.0f, 0.99f);
 		Vector2i move_dir(static_cast<int>(entry[4]), static_cast<int>(entry[5]));
-		MathValuePOD pod = MathValuePOD::make(
+		WireItem incoming;
+		incoming.value = MathValuePOD::make(
 				static_cast<int>(entry[6]),
 				static_cast<int64_t>(entry[7]),
 				static_cast<int64_t>(entry[8]),
 				static_cast<double>(entry[9]),
 				static_cast<int>(entry[10]),
 				static_cast<int>(entry[11]));
-		accept_item_internal(tile, move_dir, pod, prog);
+		incoming.label_dirty = true;
+		accept_item_internal(tile, move_dir, incoming, prog);
 	}
 	mark_dirty();
 }
@@ -1649,115 +1808,43 @@ void FastWireSystem::draw_chevron(Vector2 pos, float angle, float half_len, Colo
 
 void FastWireSystem::draw_pill(Vector2 center, float w, float h, Color color) {
 	float r = h * 0.5f;
-	if (w <= h + 0.25f) {
-		draw_circle(center, r, color);
-		return;
-	}
-	if (scratch_pill_pts.size() != 16) {
-		scratch_pill_pts.resize(16);
-	}
-	// Precomputed unit semicircle for 8 evenly spaced angles from -PI/2 to +PI/2
-	static constexpr float COS_ARC[8] = {
-		0.0000000f, 0.4338837f, 0.7818315f, 0.9749279f,
-		0.9749279f, 0.7818315f, 0.4338837f, 0.0000000f
-	};
-	static constexpr float SIN_ARC[8] = {
-		-1.0000000f, -0.9009689f, -0.6234898f, -0.2225209f,
-		0.2225209f, 0.6234898f, 0.9009689f, 1.0000000f
-	};
+	float hs = std::max(0.0f, (w - h) * 0.5f);
+	float ch = r * 0.41421356f; // tan(22.5 deg) -> exact 8-vertex chamfered octagon/pill
+	float rx = hs + r;
+	float cx = hs + ch;
 
-	float half_straight = (w - h) * 0.5f;
+	if (scratch_pill_pts.size() != 8) {
+		scratch_pill_pts.resize(8);
+	}
 	Vector2 *dst = scratch_pill_pts.ptrw();
-	for (int i = 0; i < 8; i++) {
-		dst[i] = Vector2(center.x + half_straight + r * COS_ARC[i], center.y + r * SIN_ARC[i]);
-	}
-	for (int i = 0; i < 8; i++) {
-		dst[8 + i] = Vector2(center.x - half_straight - r * COS_ARC[i], center.y - r * SIN_ARC[i]);
-	}
+	dst[0] = Vector2(center.x - cx, center.y - r);
+	dst[1] = Vector2(center.x + cx, center.y - r);
+	dst[2] = Vector2(center.x + rx, center.y - ch);
+	dst[3] = Vector2(center.x + rx, center.y + ch);
+	dst[4] = Vector2(center.x + cx, center.y + r);
+	dst[5] = Vector2(center.x - cx, center.y + r);
+	dst[6] = Vector2(center.x - rx, center.y + ch);
+	dst[7] = Vector2(center.x - rx, center.y - ch);
 	draw_colored_polygon(scratch_pill_pts, color);
 }
 
-void FastWireSystem::draw_math_item(Vector2 pos, const MathValuePOD &val, float zoom) {
-	BadgeStyle style;
-	switch (val.kind) {
-		case MathKind::ERROR: {
-			float pulse = 0.85f + 0.15f * static_cast<float>(std::sin(anim_time * 5.0));
-			style.fill = Color(BADGE_ERR_FILL.r * pulse, BADGE_ERR_FILL.g * pulse, BADGE_ERR_FILL.b * pulse, 1.0f);
-			style.rim = BADGE_ERR_RIM;
-			style.text = BADGE_ERR_TEXT;
-			style.is_error = true;
-			break;
-		}
-		case MathKind::FLOAT:
-			style.fill = BADGE_FLT_FILL;
-			style.rim = BADGE_FLT_RIM;
-			style.text = BADGE_FLT_TEXT;
-			break;
-		case MathKind::RATIONAL:
-			style.fill = BADGE_RAT_FILL;
-			style.rim = BADGE_RAT_RIM;
-			style.text = BADGE_RAT_TEXT;
-			break;
-		case MathKind::INT:
-			if (val.rat.num < 0) {
-				style.fill = BADGE_NEG_FILL;
-				style.rim = BADGE_NEG_RIM;
-				style.text = BADGE_NEG_TEXT;
-			} else if (val.rat.num >= 10) {
-				bool prime = is_prime_i64(val.rat.num);
-				style.fill = BADGE_INT_FILL;
-				style.rim = prime ? BADGE_PRIME_RIM : BADGE_INT_RIM;
-				style.text = prime ? BADGE_PRIME_TEXT : BADGE_INT_TEXT;
-				style.is_prime_gold = prime;
-			} else {
-				style.fill = BADGE_DIGIT_FILL;
-				style.rim = BADGE_DIGIT_RIM;
-				style.text = BADGE_DIGIT_TEXT;
-			}
-			break;
-		default:
-			style.fill = BADGE_DIGIT_FILL;
-			style.rim = BADGE_DIGIT_RIM;
-			style.text = BADGE_DIGIT_TEXT;
-			break;
-	}
+void FastWireSystem::draw_math_item_full(Vector2 pos, const WireItem &item, float cached_ascent) {
+	BadgeStyle style = resolve_badge_style(item, anim_time);
 
-	// Tier 1 LOD (zoom < 0.35): crisp glowing pip with drop shadow
-	if (zoom < 0.35f) {
-		draw_circle(pos + Vector2(0.8f, 1.2f), 3.4f, BADGE_SHADOW);
-		if (style.is_prime_gold) {
-			float halo_a = 0.24f + 0.08f * static_cast<float>(std::sin(anim_time * 3.8 + static_cast<double>(pos.x) * 0.05));
-			draw_circle(pos, 5.2f, Color(BADGE_PRIME_RIM, halo_a));
-		} else if (style.is_error) {
-			float err_a = 0.24f + 0.12f * (0.5f + 0.5f * static_cast<float>(std::sin(anim_time * 5.0)));
-			draw_circle(pos, 5.0f, Color(BADGE_ERR_RIM, err_a));
-		}
-		draw_circle(pos, 3.6f, style.rim);
-		draw_circle(pos, 2.3f, style.fill);
-		draw_circle(pos, 1.0f, style.rim.lightened(0.25f));
-		return;
-	}
+	String fallback_label;
+	const String &text = !item.label_dirty
+			? item.cached_label
+			: (fallback_label = (style.is_error ? String("ERR") : format_value_short(item.value, 5)));
 
-	ensure_cached_font();
+	constexpr int font_size = 9;
+	constexpr float box_h = 12.0f;
+	constexpr float char_w = 5.6f;
+	constexpr float min_w = 12.2f;
+	constexpr float max_w = 36.0f;
+	constexpr float rim_pad = 2.0f;
+	float box_w = std::clamp(std::max(min_w, static_cast<float>(text.length()) * char_w + 6.2f), min_w, max_w);
 
-	const bool full_lod = (zoom >= 0.75f);
-	int max_chars = full_lod ? 5 : 3;
-	String text;
-	if (style.is_error) {
-		text = (!full_lod && font_has_empty_set) ? String::chr(0x2205) : String("ERR");
-	} else {
-		text = format_value_short(val, max_chars);
-	}
-
-	int font_size = full_lod ? 9 : 8;
-	float box_h = full_lod ? 12.0f : 10.5f;
-	float char_w = full_lod ? 5.6f : 5.1f;
-	float min_w = full_lod ? 12.2f : 10.6f;
-	float max_w = full_lod ? 36.0f : 28.0f;
-	float box_w = std::clamp(std::max(min_w, static_cast<float>(text.length()) * char_w + (full_lod ? 6.2f : 5.2f)), min_w, max_w);
-	float rim_pad = full_lod ? 2.0f : 1.8f;
-
-	// Soft drop shadow behind pill
+	// Soft drop shadow behind pill (8-vertex octagon/pill)
 	draw_pill(pos + Vector2(1.0f, 1.5f), box_w + rim_pad, box_h + rim_pad, BADGE_SHADOW);
 
 	// Soft luminous outer halo for primes & pulsing error warning
@@ -1775,24 +1862,21 @@ void FastWireSystem::draw_math_item(Vector2 pos, const MathValuePOD &val, float 
 	draw_pill(pos, box_w, box_h, style.fill);
 
 	// Subtle upper sheen at close zoom for enamel-pill polish
-	if (full_lod) {
-		float sheen_w = std::max(2.0f, box_w - box_h * 0.75f);
-		draw_line(
-				Vector2(pos.x - sheen_w * 0.5f, pos.y - box_h * 0.5f + 1.3f),
-				Vector2(pos.x + sheen_w * 0.5f, pos.y - box_h * 0.5f + 1.3f),
-				Color(1.0f, 1.0f, 1.0f, 0.11f),
-				1.0f,
-				true);
-	}
+	float sheen_w = std::max(2.0f, box_w - box_h * 0.75f);
+	draw_line(
+			Vector2(pos.x - sheen_w * 0.5f, pos.y - box_h * 0.5f + 1.3f),
+			Vector2(pos.x + sheen_w * 0.5f, pos.y - box_h * 0.5f + 1.3f),
+			Color(1.0f, 1.0f, 1.0f, 0.11f),
+			1.0f,
+			true);
 
 	if (cached_font.is_valid()) {
-		float ascent = cached_font->get_ascent(font_size);
-		Vector2 text_pos(pos.x - box_w * 0.5f, pos.y + ascent * 0.36f);
+		Vector2 text_pos(pos.x - box_w * 0.5f, pos.y + cached_ascent * 0.36f);
 		draw_string(cached_font, text_pos, text, HORIZONTAL_ALIGNMENT_CENTER, box_w, font_size, style.text);
 	}
 
 	// Subtle golden sparkle glint on upper-right rim for primes at full zoom
-	if (full_lod && style.is_prime_gold) {
+	if (style.is_prime_gold) {
 		float tw = 0.55f + 0.45f * static_cast<float>(std::sin(anim_time * 4.5 + static_cast<double>(pos.x) * 0.09 + static_cast<double>(pos.y) * 0.07));
 		float arm = 1.3f + 0.7f * tw;
 		Vector2 glint(pos.x + box_w * 0.5f - 1.2f, pos.y - box_h * 0.5f + 0.6f);
@@ -1864,6 +1948,10 @@ void FastWireSystem::draw_wire_preview(Vector2i p, Vector2i in_dir, Vector2i out
 void FastWireSystem::_draw() {
 	Viewport *vp = get_viewport();
 	Transform2D canvas_xform = get_canvas_transform();
+	last_canvas_transform = canvas_xform;
+	last_proc_anim_time = anim_time;
+	visual_dirty = false;
+
 	float zoom = canvas_xform.get_scale().x;
 	if (!std::isfinite(zoom) || zoom <= 0.0001f) {
 		zoom = 1.0f;
@@ -1890,7 +1978,7 @@ void FastWireSystem::_draw() {
 		}
 	}
 
-	// Collect visible wire cells using spatial chunk index (reusing scratch buffers)
+	// Collect visible wire cells using 16x16 spatial chunk_map (O(visible), reusing scratch buffers)
 	scratch_visible_cells.clear();
 	if (has_view_rect && !wire_grid.empty()) {
 		int min_tx = static_cast<int>(std::floor(view_rect.position.x / TILE_PX));
@@ -1898,34 +1986,47 @@ void FastWireSystem::_draw() {
 		int max_tx = static_cast<int>(std::floor((view_rect.position.x + view_rect.size.x) / TILE_PX));
 		int max_ty = static_cast<int>(std::floor((view_rect.position.y + view_rect.size.y) / TILE_PX));
 
-		int min_cx = floor_div_chunk(min_tx, CHUNK_SIZE);
-		int min_cy = floor_div_chunk(min_ty, CHUNK_SIZE);
-		int max_cx = floor_div_chunk(max_tx, CHUNK_SIZE);
-		int max_cy = floor_div_chunk(max_ty, CHUNK_SIZE);
+		int min_cx = floor_div16(min_tx);
+		int min_cy = floor_div16(min_ty);
+		int max_cx = floor_div16(max_tx);
+		int max_cy = floor_div16(max_ty);
 
-		int64_t chunk_span = static_cast<int64_t>(max_cx - min_cx + 1) * static_cast<int64_t>(max_cy - min_cy + 1);
-		if (chunk_span > 0 && static_cast<size_t>(chunk_span) <= chunks.size()) {
-			for (int cy = min_cy; cy <= max_cy; cy++) {
-				for (int cx = min_cx; cx <= max_cx; cx++) {
-					auto cit = chunks.find(Vector2i(cx, cy));
-					if (cit == chunks.end()) {
-						continue;
+		auto collect_chunk = [&](int cx, int cy, const std::vector<Vector2i> &tiles) {
+			const bool interior = (cx > min_cx && cx < max_cx && cy > min_cy && cy < max_cy);
+			if (interior) {
+				for (const Vector2i &t : tiles) {
+					auto wit = wire_grid.find(t);
+					if (wit != wire_grid.end()) {
+						scratch_visible_cells.push_back(&wit->second);
 					}
-					for (const Vector2i &t : cit->second) {
-						if (t.x >= min_tx && t.x <= max_tx && t.y >= min_ty && t.y <= max_ty) {
-							auto wit = wire_grid.find(t);
-							if (wit != wire_grid.end()) {
-								scratch_visible_cells.push_back(&wit->second);
-							}
+				}
+			} else {
+				for (const Vector2i &t : tiles) {
+					if (t.x >= min_tx && t.x <= max_tx && t.y >= min_ty && t.y <= max_ty) {
+						auto wit = wire_grid.find(t);
+						if (wit != wire_grid.end()) {
+							scratch_visible_cells.push_back(&wit->second);
 						}
 					}
 				}
 			}
+		};
+
+		int64_t chunk_span = static_cast<int64_t>(max_cx - min_cx + 1) * static_cast<int64_t>(max_cy - min_cy + 1);
+		if (chunk_span > 0 && static_cast<size_t>(chunk_span) <= chunk_map.size()) {
+			for (int cy = min_cy; cy <= max_cy; cy++) {
+				for (int cx = min_cx; cx <= max_cx; cx++) {
+					auto cit = chunk_map.find(Vector2i(cx, cy));
+					if (cit != chunk_map.end()) {
+						collect_chunk(cx, cy, cit->second);
+					}
+				}
+			}
 		} else {
-			for (const auto &kv : wire_grid) {
-				const Vector2i &t = kv.first;
-				if (t.x >= min_tx && t.x <= max_tx && t.y >= min_ty && t.y <= max_ty) {
-					scratch_visible_cells.push_back(&kv.second);
+			for (const auto &ckv : chunk_map) {
+				const Vector2i &ck = ckv.first;
+				if (ck.x >= min_cx && ck.x <= max_cx && ck.y >= min_cy && ck.y <= max_cy) {
+					collect_chunk(ck.x, ck.y, ckv.second);
 				}
 			}
 		}
@@ -1936,7 +2037,7 @@ void FastWireSystem::_draw() {
 		}
 	}
 
-	// Pass 1: Partition visible cells by kind and tier (zero-allocation reuse)
+	// Pass 1: Partition visible cells by kind and tier + count visible items (zero-allocation reuse)
 	for (int ti = 0; ti < 3; ti++) {
 		scratch_classic_cells[ti].clear();
 	}
@@ -1944,9 +2045,12 @@ void FastWireSystem::_draw() {
 	scratch_crossings.clear();
 	scratch_cells_with_items.clear();
 
+	int visible_item_count = 0;
 	for (const WireCell *cell : scratch_visible_cells) {
-		if (cell->has_any_item()) {
+		int ic = cell->item_count();
+		if (ic > 0) {
 			scratch_cells_with_items.push_back(cell);
+			visible_item_count += ic;
 		}
 		if (cell->type == WIRE_CLASSIC) {
 			if (!debug_mode) {
@@ -2014,7 +2118,9 @@ void FastWireSystem::_draw() {
 			}
 			uint8_t tier = static_cast<uint8_t>(ti + 1);
 			Color core = tier_fill_color(tier);
-			draw_multiline(scratch_classic_batches[ti], Color(core, 0.24f), 4.6f);
+			if (zoom >= 0.40f) {
+				draw_multiline(scratch_classic_batches[ti], Color(core, 0.24f), 4.6f);
+			}
 			draw_multiline(scratch_classic_batches[ti], Color(core, 0.94f), 2.4f);
 			if (zoom >= 0.55f) {
 				draw_multiline(scratch_classic_batches[ti], Color(tier_pulse_color(tier), 0.26f), 1.0f);
@@ -2062,158 +2168,483 @@ void FastWireSystem::_draw() {
 			}
 		}
 
-		// JUNCTION hubs: circular brass-ringed hub node with clear directional exit chevrons
-		for (const WireCell *cell : scratch_junctions) {
-			Vector2 center = wire_tile_to_pos(cell->tile);
-			Color fill_c = tier_fill_color(cell->tier);
-			Color pulse_c = tier_pulse_color(cell->tier);
-			Color aura_c(fill_c, 0.24f);
-
-			// Fuse incoming adjacent wires cleanly into the brass hub
-			for (const Vector2i &d : WIRE_DIRS) {
-				Vector2i nb_tile = cell->tile - d;
-				auto nit = wire_grid.find(nb_tile);
-				if (nit == wire_grid.end()) {
-					continue;
-				}
-				const WireCell &nw = nit->second;
-				bool feeds_in = false;
-				if (nw.type == WIRE_CLASSIC) {
-					feeds_in = (nw.dir == d);
-				} else if (nw.type == WIRE_CROSSING) {
-					feeds_in = is_orthogonal_dir(d);
-				} else if (nw.type == WIRE_JUNCTION) {
-					for (const Vector2i &nd : nw.dirs) {
-						if (nd == d) {
-							feeds_in = true;
-							break;
-						}
+		// JUNCTION hubs: batch all incoming/outgoing arms & exit chevrons into draw_multiline_colors
+		if (!scratch_junctions.empty()) {
+			int64_t arm_segs = 0;
+			int64_t chev_segs = 0;
+			const bool draw_junc_chevs = (zoom >= 0.30f);
+			for (const WireCell *cell : scratch_junctions) {
+				uint8_t mask = cell->cache_in_mask;
+				for (int bit = 0; bit < 8; bit++) {
+					if (mask & static_cast<uint8_t>(1U << bit)) {
+						arm_segs++;
 					}
 				}
-				if (feeds_in) {
-					Vector2 in_pt = center - Vector2(d) * 8.0f;
-					draw_line(in_pt, center, CONDUIT_RAIL_EDGE, 8.8f);
-					draw_line(in_pt, center, CONDUIT_TRACK_BG, 6.8f);
-					draw_line(in_pt, center, aura_c, 4.6f);
-					draw_line(in_pt, center, fill_c, 2.4f);
+				arm_segs += static_cast<int64_t>(cell->dirs.size());
+				if (draw_junc_chevs) {
+					chev_segs += static_cast<int64_t>(cell->dirs.size()) * 2;
 				}
 			}
 
-			// Outgoing conduit arms for EVERY outgoing direction
-			for (const Vector2i &d : cell->dirs) {
-				Vector2 end_pt = center + Vector2(d) * 8.0f;
-				draw_line(center, end_pt, CONDUIT_RAIL_EDGE, 8.8f);
-				draw_line(center, end_pt, CONDUIT_TRACK_BG, 6.8f);
-				draw_line(center, end_pt, aura_c, 4.6f);
-				draw_line(center, end_pt, fill_c, 2.4f);
-			}
+			if (arm_segs > 0) {
+				scratch_junc_arm_pts.resize(arm_segs * 2);
+				scratch_junc_arm_aura_cols.resize(arm_segs);
+				scratch_junc_arm_core_cols.resize(arm_segs);
+				Vector2 *p_dst = scratch_junc_arm_pts.ptrw();
+				Color *a_dst = scratch_junc_arm_aura_cols.ptrw();
+				Color *c_dst = scratch_junc_arm_core_cols.ptrw();
+				int64_t pi = 0;
+				int64_t si = 0;
 
-			// Circular brass-ringed hub node
-			draw_circle(center + Vector2(0.7f, 1.0f), 6.2f, Color(0.0f, 0.0f, 0.0f, 0.38f));
-			draw_circle(center, 6.1f, BRASS_OUTER_RIM);
-			draw_circle(center, 5.2f, BRASS_RING);
-			if (zoom >= 0.50f) {
-				draw_arc(center, 4.9f, -2.5f, -0.6f, 8, BRASS_HIGHLIGHT, 1.0f, true);
-			}
-			draw_circle(center, 3.6f, CONDUIT_TRACK_BG);
-			draw_circle(center, 2.7f, Color(fill_c, 0.38f));
-			draw_circle(center, 1.8f, fill_c);
-			draw_circle(center, 0.85f, pulse_c);
-
-			// Clear directional exit chevron for EVERY outgoing dir in cell->dirs
-			if (zoom >= 0.30f) {
-				for (const Vector2i &d : cell->dirs) {
-					Vector2 dv = Vector2(d).normalized();
-					Vector2 chev_pos = center + dv * 6.3f;
-					float ang = dv.angle();
-					draw_chevron(chev_pos, ang, 2.6f, Color(0.04f, 0.07f, 0.12f, 0.80f), 2.5f);
-					draw_chevron(chev_pos, ang, 2.6f, pulse_c, 1.4f);
+				for (const WireCell *cell : scratch_junctions) {
+					Vector2 center = wire_tile_to_pos(cell->tile);
+					Color fill_c = tier_fill_color(cell->tier);
+					Color aura_c(fill_c, 0.24f);
+					uint8_t mask = cell->cache_in_mask;
+					for (int bit = 0; bit < 8; bit++) {
+						if (mask & static_cast<uint8_t>(1U << bit)) {
+							p_dst[pi++] = center - Vector2(WIRE_DIRS[static_cast<size_t>(bit)]) * 8.0f;
+							p_dst[pi++] = center;
+							a_dst[si] = aura_c;
+							c_dst[si] = fill_c;
+							si++;
+						}
+					}
+					for (const Vector2i &d : cell->dirs) {
+						p_dst[pi++] = center;
+						p_dst[pi++] = center + Vector2(d) * 8.0f;
+						a_dst[si] = aura_c;
+						c_dst[si] = fill_c;
+						si++;
+					}
 				}
+
+				draw_multiline(scratch_junc_arm_pts, CONDUIT_RAIL_EDGE, 8.8f);
+				draw_multiline(scratch_junc_arm_pts, CONDUIT_TRACK_BG, 6.8f);
+				if (zoom >= 0.40f) {
+					draw_multiline_colors(scratch_junc_arm_pts, scratch_junc_arm_aura_cols, 4.6f);
+				}
+				draw_multiline_colors(scratch_junc_arm_pts, scratch_junc_arm_core_cols, 2.4f);
+			}
+
+			// Circular brass-ringed hub nodes
+			if (zoom < 0.40f) {
+				for (const WireCell *cell : scratch_junctions) {
+					Vector2 center = wire_tile_to_pos(cell->tile);
+					draw_circle(center, 5.6f, BRASS_RING);
+					draw_circle(center, 2.4f, tier_fill_color(cell->tier));
+				}
+			} else {
+				for (const WireCell *cell : scratch_junctions) {
+					Vector2 center = wire_tile_to_pos(cell->tile);
+					Color fill_c = tier_fill_color(cell->tier);
+					Color pulse_c = tier_pulse_color(cell->tier);
+					draw_circle(center + Vector2(0.7f, 1.0f), 6.2f, Color(0.0f, 0.0f, 0.0f, 0.38f));
+					draw_circle(center, 6.1f, BRASS_OUTER_RIM);
+					draw_circle(center, 5.2f, BRASS_RING);
+					if (zoom >= 0.50f) {
+						draw_arc(center, 4.9f, -2.5f, -0.6f, 8, BRASS_HIGHLIGHT, 1.0f, true);
+					}
+					draw_circle(center, 3.6f, CONDUIT_TRACK_BG);
+					draw_circle(center, 2.7f, Color(fill_c, 0.38f));
+					draw_circle(center, 1.8f, fill_c);
+					draw_circle(center, 0.85f, pulse_c);
+				}
+			}
+
+			// Batched directional exit chevrons for EVERY outgoing dir in cell->dirs
+			if (chev_segs > 0) {
+				constexpr float HALF_LEN = 2.6f;
+				scratch_junc_chev_pts.resize(chev_segs * 2);
+				scratch_junc_chev_cols.resize(chev_segs);
+				Vector2 *p_dst = scratch_junc_chev_pts.ptrw();
+				Color *c_dst = scratch_junc_chev_cols.ptrw();
+				int64_t pi = 0;
+				int64_t si = 0;
+				for (const WireCell *cell : scratch_junctions) {
+					Vector2 center = wire_tile_to_pos(cell->tile);
+					Color pulse_c = tier_pulse_color(cell->tier);
+					for (const Vector2i &d : cell->dirs) {
+						Vector2 fwd = Vector2(d).normalized();
+						Vector2 right(-fwd.y, fwd.x);
+						Vector2 chev_pos = center + fwd * 6.3f;
+						Vector2 tip = chev_pos + fwd * (HALF_LEN * 0.70f);
+						Vector2 wing_a = chev_pos - fwd * (HALF_LEN * 0.55f) + right * (HALF_LEN * 0.78f);
+						Vector2 wing_b = chev_pos - fwd * (HALF_LEN * 0.55f) - right * (HALF_LEN * 0.78f);
+						p_dst[pi++] = wing_a;
+						p_dst[pi++] = tip;
+						c_dst[si++] = pulse_c;
+						p_dst[pi++] = tip;
+						p_dst[pi++] = wing_b;
+						c_dst[si++] = pulse_c;
+					}
+				}
+				draw_multiline(scratch_junc_chev_pts, Color(0.04f, 0.07f, 0.12f, 0.80f), 2.5f, true);
+				draw_multiline_colors(scratch_junc_chev_pts, scratch_junc_chev_cols, 1.4f, true);
 			}
 		}
 
-		// CROSSING dual-bridge bars (horizontal underpass + dark underpass shadow + elevated vertical bridge)
-		for (const WireCell *cell : scratch_crossings) {
-			Vector2 center = wire_tile_to_pos(cell->tile);
-			Color fill_c = tier_fill_color(cell->tier);
-			Color pulse_c = tier_pulse_color(cell->tier);
-			Color lower_core = fill_c.darkened(0.28f);
-			Color upper_core = fill_c.lightened(0.08f);
+		// CROSSING dual-bridge bars (fully batched across all visible crossings)
+		if (!scratch_crossings.empty()) {
+			const int64_t n_cross = static_cast<int64_t>(scratch_crossings.size());
+			const bool draw_aura = (zoom >= 0.40f);
+			const bool draw_ticks = (zoom >= 0.45f);
+			const bool draw_spec = (zoom >= 0.55f);
+			const bool draw_rails = (zoom >= 0.35f);
+			const bool draw_rivets = (zoom >= 0.65f);
 
-			// 1. Horizontal X-lane (underpass)
-			Vector2 hl = center + Vector2(-8.0f, 0.0f);
-			Vector2 hr = center + Vector2(8.0f, 0.0f);
-			draw_line(hl, hr, CONDUIT_RAIL_EDGE, 8.8f);
-			draw_line(hl, hr, CONDUIT_TRACK_BG, 6.8f);
-			draw_line(hl, hr, Color(lower_core, 0.22f), 4.4f);
-			draw_line(hl, hr, lower_core, 2.4f);
-
-			if (zoom >= 0.45f) {
-				Color under_tick(pulse_c, 0.42f);
-				draw_line(center + Vector2(-6.8f, 0.0f), center + Vector2(-5.4f, 0.0f), under_tick, 1.2f);
-				draw_line(center + Vector2(5.4f, 0.0f), center + Vector2(6.8f, 0.0f), under_tick, 1.2f);
+			scratch_cross_h_pts.resize(n_cross * 2);
+			scratch_cross_h_core_cols.resize(n_cross);
+			scratch_cross_sh_inner_pts.resize(n_cross * 2);
+			scratch_cross_v_pts.resize(n_cross * 2);
+			scratch_cross_v_core_cols.resize(n_cross);
+			if (draw_aura) {
+				scratch_cross_h_aura_cols.resize(n_cross);
+				scratch_cross_v_aura_cols.resize(n_cross);
+				scratch_cross_sh_outer_pts.resize(n_cross * 2);
+			}
+			if (draw_ticks) {
+				scratch_cross_tick_pts.resize(n_cross * 4);
+				scratch_cross_tick_cols.resize(n_cross * 2);
+			}
+			if (draw_spec) {
+				scratch_cross_v_spec_cols.resize(n_cross);
+			}
+			if (draw_rails) {
+				scratch_cross_rail_pts.resize(n_cross * 4);
+			}
+			if (draw_rivets) {
+				scratch_cross_rivet_pts.resize(n_cross * 8);
 			}
 
-			// 2. Subtle dark underpass shadow separating horizontal & vertical lanes
-			draw_rect(Rect2(center - Vector2(6.2f, 5.0f), Vector2(12.4f, 10.0f)), Color(0.01f, 0.02f, 0.06f, 0.48f), true);
-			draw_rect(Rect2(center - Vector2(4.9f, 5.4f), Vector2(9.8f, 10.8f)), UNDERPASS_SHADOW, true);
+			Vector2 *hp = scratch_cross_h_pts.ptrw();
+			Color *hc = scratch_cross_h_core_cols.ptrw();
+			Color *ha = draw_aura ? scratch_cross_h_aura_cols.ptrw() : nullptr;
+			Vector2 *tp = draw_ticks ? scratch_cross_tick_pts.ptrw() : nullptr;
+			Color *tc = draw_ticks ? scratch_cross_tick_cols.ptrw() : nullptr;
+			Vector2 *so = draw_aura ? scratch_cross_sh_outer_pts.ptrw() : nullptr;
+			Vector2 *si_pts = scratch_cross_sh_inner_pts.ptrw();
+			Vector2 *vp_pts = scratch_cross_v_pts.ptrw();
+			Color *vc = scratch_cross_v_core_cols.ptrw();
+			Color *va = draw_aura ? scratch_cross_v_aura_cols.ptrw() : nullptr;
+			Color *vs = draw_spec ? scratch_cross_v_spec_cols.ptrw() : nullptr;
+			Vector2 *rp = draw_rails ? scratch_cross_rail_pts.ptrw() : nullptr;
+			Vector2 *rv = draw_rivets ? scratch_cross_rivet_pts.ptrw() : nullptr;
+
+			for (int64_t i = 0; i < n_cross; i++) {
+				const WireCell *cell = scratch_crossings[static_cast<size_t>(i)];
+				Vector2 center = wire_tile_to_pos(cell->tile);
+				Color fill_c = tier_fill_color(cell->tier);
+				Color pulse_c = tier_pulse_color(cell->tier);
+				Color lower_core = fill_c.darkened(0.28f);
+				Color upper_core = fill_c.lightened(0.08f);
+
+				int64_t p2 = i * 2;
+				hp[p2] = center + Vector2(-8.0f, 0.0f);
+				hp[p2 + 1] = center + Vector2(8.0f, 0.0f);
+				hc[i] = lower_core;
+				if (draw_aura) {
+					ha[i] = Color(lower_core, 0.22f);
+					so[p2] = center + Vector2(-6.2f, 0.0f);
+					so[p2 + 1] = center + Vector2(6.2f, 0.0f);
+				}
+
+				if (draw_ticks) {
+					Color under_tick(pulse_c, 0.42f);
+					int64_t t4 = i * 4;
+					tp[t4] = center + Vector2(-6.8f, 0.0f);
+					tp[t4 + 1] = center + Vector2(-5.4f, 0.0f);
+					tp[t4 + 2] = center + Vector2(5.4f, 0.0f);
+					tp[t4 + 3] = center + Vector2(6.8f, 0.0f);
+					tc[p2] = under_tick;
+					tc[p2 + 1] = under_tick;
+				}
+
+				si_pts[p2] = center + Vector2(-4.9f, 0.0f);
+				si_pts[p2 + 1] = center + Vector2(4.9f, 0.0f);
+
+				vp_pts[p2] = center + Vector2(0.0f, -8.0f);
+				vp_pts[p2 + 1] = center + Vector2(0.0f, 8.0f);
+				vc[i] = upper_core;
+				if (draw_aura) {
+					va[i] = Color(upper_core, 0.28f);
+				}
+				if (draw_spec) {
+					vs[i] = Color(pulse_c, 0.30f);
+				}
+
+				if (draw_rails) {
+					int64_t r4 = i * 4;
+					rp[r4] = center + Vector2(-4.2f, -6.2f);
+					rp[r4 + 1] = center + Vector2(-4.2f, 6.2f);
+					rp[r4 + 2] = center + Vector2(4.2f, -6.2f);
+					rp[r4 + 3] = center + Vector2(4.2f, 6.2f);
+				}
+
+				if (draw_rivets) {
+					int64_t v8 = i * 8;
+					rv[v8] = center + Vector2(-4.95f, -5.6f);
+					rv[v8 + 1] = center + Vector2(-3.45f, -5.6f);
+					rv[v8 + 2] = center + Vector2(3.45f, -5.6f);
+					rv[v8 + 3] = center + Vector2(4.95f, -5.6f);
+					rv[v8 + 4] = center + Vector2(-4.95f, 5.6f);
+					rv[v8 + 5] = center + Vector2(-3.45f, 5.6f);
+					rv[v8 + 6] = center + Vector2(3.45f, 5.6f);
+					rv[v8 + 7] = center + Vector2(4.95f, 5.6f);
+				}
+			}
+
+			// 1. Horizontal X-lane (underpass)
+			draw_multiline(scratch_cross_h_pts, CONDUIT_RAIL_EDGE, 8.8f);
+			draw_multiline(scratch_cross_h_pts, CONDUIT_TRACK_BG, 6.8f);
+			if (draw_aura) {
+				draw_multiline_colors(scratch_cross_h_pts, scratch_cross_h_aura_cols, 4.4f);
+			}
+			draw_multiline_colors(scratch_cross_h_pts, scratch_cross_h_core_cols, 2.4f);
+			if (draw_ticks) {
+				draw_multiline_colors(scratch_cross_tick_pts, scratch_cross_tick_cols, 1.2f);
+			}
+
+			// 2. Dark underpass shadow separating horizontal & vertical lanes
+			if (draw_aura) {
+				draw_multiline(scratch_cross_sh_outer_pts, Color(0.01f, 0.02f, 0.06f, 0.48f), 10.0f);
+			}
+			draw_multiline(scratch_cross_sh_inner_pts, UNDERPASS_SHADOW, 10.8f);
 
 			// 3. Vertical Y-lane (elevated overpass bridge)
-			Vector2 vt = center + Vector2(0.0f, -8.0f);
-			Vector2 vb = center + Vector2(0.0f, 8.0f);
-			draw_line(vt, vb, BRIDGE_DECK_RAIL, 9.0f);
-			draw_line(vt, vb, CONDUIT_TRACK_BG, 6.8f);
-			draw_line(vt, vb, Color(upper_core, 0.28f), 4.6f);
-			draw_line(vt, vb, upper_core, 2.6f);
-			if (zoom >= 0.55f) {
-				draw_line(vt, vb, Color(pulse_c, 0.30f), 1.0f);
+			draw_multiline(scratch_cross_v_pts, BRIDGE_DECK_RAIL, 9.0f);
+			draw_multiline(scratch_cross_v_pts, CONDUIT_TRACK_BG, 6.8f);
+			if (draw_aura) {
+				draw_multiline_colors(scratch_cross_v_pts, scratch_cross_v_aura_cols, 4.6f);
+			}
+			draw_multiline_colors(scratch_cross_v_pts, scratch_cross_v_core_cols, 2.6f);
+			if (draw_spec) {
+				draw_multiline_colors(scratch_cross_v_pts, scratch_cross_v_spec_cols, 1.0f);
 			}
 
 			// 4. Elevated bridge guard rails & corner rivets
-			if (zoom >= 0.35f) {
-				draw_line(center + Vector2(-4.2f, -6.2f), center + Vector2(-4.2f, 6.2f), BRIDGE_GUARD_RAIL, 1.3f);
-				draw_line(center + Vector2(4.2f, -6.2f), center + Vector2(4.2f, 6.2f), BRIDGE_GUARD_RAIL, 1.3f);
-				if (zoom >= 0.65f) {
-					Color bolt(0.84f, 0.90f, 0.98f, 0.90f);
-					draw_circle(center + Vector2(-4.2f, -5.6f), 0.75f, bolt);
-					draw_circle(center + Vector2(4.2f, -5.6f), 0.75f, bolt);
-					draw_circle(center + Vector2(-4.2f, 5.6f), 0.75f, bolt);
-					draw_circle(center + Vector2(4.2f, 5.6f), 0.75f, bolt);
-				}
+			if (draw_rails) {
+				draw_multiline(scratch_cross_rail_pts, BRIDGE_GUARD_RAIL, 1.3f);
+			}
+			if (draw_rivets) {
+				draw_multiline(scratch_cross_rivet_pts, Color(0.84f, 0.90f, 0.98f, 0.90f), 1.5f);
 			}
 		}
 	}
 
-	// Pass 2: Draw all visible math items (zero Node2Ds, batched with 3-tier zoom LOD)
-	for (const WireCell *cell : scratch_cells_with_items) {
-		Vector2 center = wire_tile_to_pos(cell->tile);
-		if (cell->type == WIRE_CLASSIC && cell->has_item) {
-			float frac = std::clamp(cell->item.progress, 0.0f, 1.0f);
-			Vector2i in_dir = (cell->item.move_dir == Vector2i(0, 0)) ? cell->dir : cell->item.move_dir;
-			Vector2 p0 = center - Vector2(in_dir) * 8.0f;
-			Vector2 p1 = center;
-			Vector2 p2 = center + Vector2(cell->dir) * 8.0f;
-			Vector2 pos = p0.lerp(p1, frac).lerp(p1.lerp(p2, frac), frac);
-			draw_math_item(pos, cell->item.value, zoom);
-		} else if (cell->type == WIRE_CROSSING) {
-			if (cell->has_x_item) {
-				float frac = std::clamp(cell->x_item.progress, 0.0f, 1.0f);
-				Vector2 d(cell->x_item.move_dir);
-				Vector2 pos = (center - d * 8.0f).lerp(center + d * 8.0f, frac);
-				draw_math_item(pos, cell->x_item.value, zoom);
+	// Pass 2: Draw all visible math items with Adaptive 3-Tier LOD (zoom + visible_item_count)
+	if (visible_item_count > 0) {
+		const int item_lod = (zoom < 0.40f || visible_item_count > 600)
+				? 0
+				: ((zoom < 0.80f || visible_item_count > 250) ? 1 : 2);
+
+		if (item_lod == 0) {
+			// LOD 0 (Ultra-fast): 2-3 batched draw calls TOTAL for all visible items (colored rects + optional 1px gold rim for primes)
+			int64_t prime_count = 0;
+			for (const WireCell *cell : scratch_cells_with_items) {
+				if (cell->type == WIRE_CLASSIC && cell->has_item) {
+					if (cell->item.cached_is_prime) {
+						prime_count++;
+					}
+				} else if (cell->type == WIRE_CROSSING) {
+					if (cell->has_x_item && cell->x_item.cached_is_prime) {
+						prime_count++;
+					}
+					if (cell->has_y_item && cell->y_item.cached_is_prime) {
+						prime_count++;
+					}
+				} else if (cell->type == WIRE_JUNCTION) {
+					for (const WireItem &itm : cell->items) {
+						if (itm.cached_is_prime) {
+							prime_count++;
+						}
+					}
+				}
 			}
-			if (cell->has_y_item) {
-				float frac = std::clamp(cell->y_item.progress, 0.0f, 1.0f);
-				Vector2 d(cell->y_item.move_dir);
-				Vector2 pos = (center - d * 8.0f).lerp(center + d * 8.0f, frac);
-				draw_math_item(pos, cell->y_item.value, zoom);
+
+			scratch_item_rim_pts.resize(static_cast<int64_t>(visible_item_count) * 2);
+			scratch_item_rim_cols.resize(static_cast<int64_t>(visible_item_count));
+			scratch_item_fill_pts.resize(static_cast<int64_t>(visible_item_count) * 2);
+			scratch_item_fill_cols.resize(static_cast<int64_t>(visible_item_count));
+			if (prime_count > 0) {
+				scratch_item_prime_pts.resize(prime_count * 2);
 			}
-		} else if (cell->type == WIRE_JUNCTION) {
-			for (const WireItem &itm : cell->items) {
-				float frac = std::clamp(itm.progress, 0.0f, 1.0f);
-				Vector2 d = (itm.move_dir == Vector2i(0, 0)) ? Vector2(1.0f, 0.0f) : Vector2(itm.move_dir);
-				Vector2 pos = (center - d * 8.0f).lerp(center + d * 8.0f, frac);
-				draw_math_item(pos, itm.value, zoom);
+
+			Vector2 *rp = scratch_item_rim_pts.ptrw();
+			Color *rc = scratch_item_rim_cols.ptrw();
+			Vector2 *fp = scratch_item_fill_pts.ptrw();
+			Color *fc = scratch_item_fill_cols.ptrw();
+			Vector2 *pp = (prime_count > 0) ? scratch_item_prime_pts.ptrw() : nullptr;
+
+			int64_t idx = 0;
+			int64_t pidx = 0;
+			auto emit_lod0 = [&](Vector2 pos, const WireItem &itm) {
+				BadgeStyle style = resolve_badge_style(itm, anim_time);
+				int64_t p2 = idx * 2;
+				rp[p2] = Vector2(pos.x - 3.4f, pos.y);
+				rp[p2 + 1] = Vector2(pos.x + 3.4f, pos.y);
+				rc[idx] = style.rim;
+				fp[p2] = Vector2(pos.x - 2.2f, pos.y);
+				fp[p2 + 1] = Vector2(pos.x + 2.2f, pos.y);
+				fc[idx] = style.fill;
+				idx++;
+				if (style.is_prime_gold && pp != nullptr) {
+					pp[pidx++] = Vector2(pos.x - 4.4f, pos.y);
+					pp[pidx++] = Vector2(pos.x + 4.4f, pos.y);
+				}
+			};
+
+			for (const WireCell *cell : scratch_cells_with_items) {
+				Vector2 center = wire_tile_to_pos(cell->tile);
+				if (cell->type == WIRE_CLASSIC && cell->has_item) {
+					float frac = std::clamp(cell->item.progress, 0.0f, 1.0f);
+					Vector2i in_dir = (cell->item.move_dir == Vector2i(0, 0)) ? cell->dir : cell->item.move_dir;
+					Vector2 p0 = center - Vector2(in_dir) * 8.0f;
+					Vector2 p2 = center + Vector2(cell->dir) * 8.0f;
+					Vector2 pos = p0.lerp(center, frac).lerp(center.lerp(p2, frac), frac);
+					emit_lod0(pos, cell->item);
+				} else if (cell->type == WIRE_CROSSING) {
+					if (cell->has_x_item) {
+						float frac = std::clamp(cell->x_item.progress, 0.0f, 1.0f);
+						Vector2 d(cell->x_item.move_dir);
+						emit_lod0((center - d * 8.0f).lerp(center + d * 8.0f, frac), cell->x_item);
+					}
+					if (cell->has_y_item) {
+						float frac = std::clamp(cell->y_item.progress, 0.0f, 1.0f);
+						Vector2 d(cell->y_item.move_dir);
+						emit_lod0((center - d * 8.0f).lerp(center + d * 8.0f, frac), cell->y_item);
+					}
+				} else if (cell->type == WIRE_JUNCTION) {
+					for (const WireItem &itm : cell->items) {
+						float frac = std::clamp(itm.progress, 0.0f, 1.0f);
+						Vector2 d = (itm.move_dir == Vector2i(0, 0)) ? Vector2(1.0f, 0.0f) : Vector2(itm.move_dir);
+						emit_lod0((center - d * 8.0f).lerp(center + d * 8.0f, frac), itm);
+					}
+				}
+			}
+
+			if (prime_count > 0) {
+				draw_multiline(scratch_item_prime_pts, BADGE_PRIME_RIM, 8.8f);
+			}
+			draw_multiline_colors(scratch_item_rim_pts, scratch_item_rim_cols, 6.8f);
+			draw_multiline_colors(scratch_item_fill_pts, scratch_item_fill_cols, 4.4f);
+		} else if (item_lod == 1) {
+			// LOD 1 (Mid zoom / dense): 2 batched rect layers (1px rim + fill) + crisp short cached_label text
+			ensure_cached_font();
+			float ascent_mid = cached_font.is_valid() ? cached_font->get_ascent(8) : 0.0f;
+
+			scratch_item_rim_pts.resize(static_cast<int64_t>(visible_item_count) * 2);
+			scratch_item_rim_cols.resize(static_cast<int64_t>(visible_item_count));
+			scratch_item_fill_pts.resize(static_cast<int64_t>(visible_item_count) * 2);
+			scratch_item_fill_cols.resize(static_cast<int64_t>(visible_item_count));
+			scratch_item_labels.clear();
+			if (scratch_item_labels.capacity() < static_cast<size_t>(visible_item_count)) {
+				scratch_item_labels.reserve(static_cast<size_t>(visible_item_count));
+			}
+
+			Vector2 *rp = scratch_item_rim_pts.ptrw();
+			Color *rc = scratch_item_rim_cols.ptrw();
+			Vector2 *fp = scratch_item_fill_pts.ptrw();
+			Color *fc = scratch_item_fill_cols.ptrw();
+
+			int64_t idx = 0;
+			auto emit_lod1 = [&](Vector2 pos, const WireItem &itm) {
+				BadgeStyle style = resolve_badge_style(itm, anim_time);
+				const String *lbl_ptr = &itm.cached_label_short;
+				if (style.is_error && font_has_empty_set) {
+					lbl_ptr = &cached_empty_set_str;
+				}
+				float box_w = std::clamp(std::max(10.6f, static_cast<float>(lbl_ptr->length()) * 5.1f + 5.2f), 10.6f, 28.0f);
+				float half_w = box_w * 0.5f;
+				float half_rim_w = half_w + 1.0f;
+
+				int64_t p2 = idx * 2;
+				rp[p2] = Vector2(pos.x - half_rim_w, pos.y);
+				rp[p2 + 1] = Vector2(pos.x + half_rim_w, pos.y);
+				rc[idx] = style.rim;
+				fp[p2] = Vector2(pos.x - half_w, pos.y);
+				fp[p2 + 1] = Vector2(pos.x + half_w, pos.y);
+				fc[idx] = style.fill;
+				idx++;
+
+				if (cached_font.is_valid()) {
+					DeferredLabel dl;
+					dl.pos = Vector2(pos.x - half_w, pos.y + ascent_mid * 0.36f);
+					dl.box_w = box_w;
+					dl.text = lbl_ptr;
+					dl.color = style.text;
+					scratch_item_labels.push_back(dl);
+				}
+			};
+
+			for (const WireCell *cell : scratch_cells_with_items) {
+				Vector2 center = wire_tile_to_pos(cell->tile);
+				if (cell->type == WIRE_CLASSIC && cell->has_item) {
+					float frac = std::clamp(cell->item.progress, 0.0f, 1.0f);
+					Vector2i in_dir = (cell->item.move_dir == Vector2i(0, 0)) ? cell->dir : cell->item.move_dir;
+					Vector2 p0 = center - Vector2(in_dir) * 8.0f;
+					Vector2 p2 = center + Vector2(cell->dir) * 8.0f;
+					Vector2 pos = p0.lerp(center, frac).lerp(center.lerp(p2, frac), frac);
+					emit_lod1(pos, cell->item);
+				} else if (cell->type == WIRE_CROSSING) {
+					if (cell->has_x_item) {
+						float frac = std::clamp(cell->x_item.progress, 0.0f, 1.0f);
+						Vector2 d(cell->x_item.move_dir);
+						emit_lod1((center - d * 8.0f).lerp(center + d * 8.0f, frac), cell->x_item);
+					}
+					if (cell->has_y_item) {
+						float frac = std::clamp(cell->y_item.progress, 0.0f, 1.0f);
+						Vector2 d(cell->y_item.move_dir);
+						emit_lod1((center - d * 8.0f).lerp(center + d * 8.0f, frac), cell->y_item);
+					}
+				} else if (cell->type == WIRE_JUNCTION) {
+					for (const WireItem &itm : cell->items) {
+						float frac = std::clamp(itm.progress, 0.0f, 1.0f);
+						Vector2 d = (itm.move_dir == Vector2i(0, 0)) ? Vector2(1.0f, 0.0f) : Vector2(itm.move_dir);
+						emit_lod1((center - d * 8.0f).lerp(center + d * 8.0f, frac), itm);
+					}
+				}
+			}
+
+			draw_multiline_colors(scratch_item_rim_pts, scratch_item_rim_cols, 12.5f);
+			draw_multiline_colors(scratch_item_fill_pts, scratch_item_fill_cols, 10.5f);
+			if (cached_font.is_valid()) {
+				for (const DeferredLabel &dl : scratch_item_labels) {
+					draw_string(cached_font, dl.pos, *dl.text, HORIZONTAL_ALIGNMENT_CENTER, dl.box_w, 8, dl.color);
+				}
+			}
+		} else {
+			// LOD 2 (Full close-up, <= 250 visible items): 8-vertex capsule pill + shadow + prime halo + cached_label
+			ensure_cached_font();
+			float ascent_full = cached_font.is_valid() ? cached_font->get_ascent(9) : 0.0f;
+
+			for (const WireCell *cell : scratch_cells_with_items) {
+				Vector2 center = wire_tile_to_pos(cell->tile);
+				if (cell->type == WIRE_CLASSIC && cell->has_item) {
+					float frac = std::clamp(cell->item.progress, 0.0f, 1.0f);
+					Vector2i in_dir = (cell->item.move_dir == Vector2i(0, 0)) ? cell->dir : cell->item.move_dir;
+					Vector2 p0 = center - Vector2(in_dir) * 8.0f;
+					Vector2 p2 = center + Vector2(cell->dir) * 8.0f;
+					Vector2 pos = p0.lerp(center, frac).lerp(center.lerp(p2, frac), frac);
+					draw_math_item_full(pos, cell->item, ascent_full);
+				} else if (cell->type == WIRE_CROSSING) {
+					if (cell->has_x_item) {
+						float frac = std::clamp(cell->x_item.progress, 0.0f, 1.0f);
+						Vector2 d(cell->x_item.move_dir);
+						draw_math_item_full((center - d * 8.0f).lerp(center + d * 8.0f, frac), cell->x_item, ascent_full);
+					}
+					if (cell->has_y_item) {
+						float frac = std::clamp(cell->y_item.progress, 0.0f, 1.0f);
+						Vector2 d(cell->y_item.move_dir);
+						draw_math_item_full((center - d * 8.0f).lerp(center + d * 8.0f, frac), cell->y_item, ascent_full);
+					}
+				} else if (cell->type == WIRE_JUNCTION) {
+					for (const WireItem &itm : cell->items) {
+						float frac = std::clamp(itm.progress, 0.0f, 1.0f);
+						Vector2 d = (itm.move_dir == Vector2i(0, 0)) ? Vector2(1.0f, 0.0f) : Vector2(itm.move_dir);
+						draw_math_item_full((center - d * 8.0f).lerp(center + d * 8.0f, frac), itm, ascent_full);
+					}
+				}
 			}
 		}
 	}

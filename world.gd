@@ -71,6 +71,17 @@ var cam_pan_speed: float = 650.0
 var _last_nonzero_speed: float = 1.0
 var _autosave_timer: float = 0.0
 
+# Hover / wire inspection throttling & ghost dirty cache
+const WIRE_INSPECT_INTERVAL_SEC: float = 0.12
+const INVALID_TILE := Vector2i(2147483647, 2147483647)
+var _last_wire_inspect_tile: Vector2i = INVALID_TILE
+var _wire_inspect_timer: float = 0.0
+var _ghost_last_mode: int = 0 # 0=hidden, 1=placing, 2=deleting
+var _ghost_last_def: BuildingDefinition = null
+var _ghost_last_tile: Vector2i = INVALID_TILE
+var _ghost_last_rot: int = -1
+var _ghost_last_valid: bool = false
+
 
 class _DraftingFloor extends Node2D:
 	const COLOR_OUTER_BG := Color(0.028, 0.043, 0.078, 1.0)
@@ -131,49 +142,64 @@ class _DraftingFloor extends Node2D:
 		var max_y := minf(bounds_rect.end.y, vis_rect.end.y)
 
 		if max_x > min_x and max_y > min_y:
-			# Subtle 16px minor grid (smooth fade when zoomed far out)
+			# Subtle 16px minor grid (smooth fade when zoomed far out) — batched into 1 draw_multiline call
 			var minor_alpha := clampf((zoom_x - 0.32) / 0.35, 0.0, 1.0)
 			if minor_alpha > 0.02:
 				var minor_col := Color(COLOR_MINOR_GRID.r, COLOR_MINOR_GRID.g, COLOR_MINOR_GRID.b, COLOR_MINOR_GRID.a * minor_alpha)
+				var minor_pts := PackedVector2Array()
 				var sx := ceilf(min_x / float(TILE_SIZE)) * float(TILE_SIZE)
 				var x := sx
 				while x <= max_x:
 					if int(round(x)) % 128 != 0:
-						draw_line(Vector2(x, min_y), Vector2(x, max_y), minor_col, 1.0)
+						minor_pts.append(Vector2(x, min_y))
+						minor_pts.append(Vector2(x, max_y))
 					x += float(TILE_SIZE)
 				var sy := ceilf(min_y / float(TILE_SIZE)) * float(TILE_SIZE)
 				var y := sy
 				while y <= max_y:
 					if int(round(y)) % 128 != 0:
-						draw_line(Vector2(min_x, y), Vector2(max_x, y), minor_col, 1.0)
+						minor_pts.append(Vector2(min_x, y))
+						minor_pts.append(Vector2(max_x, y))
 					y += float(TILE_SIZE)
+				if minor_pts.size() >= 2:
+					draw_multiline(minor_pts, minor_col, 1.0)
 
-			# Crisp 128px (8-tile) major drafting squares
+			# Crisp 128px (8-tile) major drafting squares — batched into 1 draw_multiline call
 			var maj_step := 128.0
 			var mx0 := ceilf(min_x / maj_step) * maj_step
 			var my0 := ceilf(min_y / maj_step) * maj_step
+			var major_pts := PackedVector2Array()
 			var mx := mx0
 			while mx <= max_x:
 				if not is_zero_approx(mx):
-					draw_line(Vector2(mx, min_y), Vector2(mx, max_y), COLOR_MAJOR_GRID, 1.0)
+					major_pts.append(Vector2(mx, min_y))
+					major_pts.append(Vector2(mx, max_y))
 				mx += maj_step
 			var my := my0
 			while my <= max_y:
 				if not is_zero_approx(my):
-					draw_line(Vector2(min_x, my), Vector2(max_x, my), COLOR_MAJOR_GRID, 1.0)
+					major_pts.append(Vector2(min_x, my))
+					major_pts.append(Vector2(max_x, my))
 				my += maj_step
+			if major_pts.size() >= 2:
+				draw_multiline(major_pts, COLOR_MAJOR_GRID, 1.0)
 
-			# Delicate '+' crosshair ticks at major intersections
+			# Delicate '+' crosshair ticks at major intersections — batched into 1 draw_multiline call
 			if zoom_x >= 0.38:
 				var arm := 3.5
+				var tick_pts := PackedVector2Array()
 				mx = mx0
 				while mx <= max_x:
 					my = my0
 					while my <= max_y:
-						draw_line(Vector2(mx - arm, my), Vector2(mx + arm, my), COLOR_TICK, 1.0)
-						draw_line(Vector2(mx, my - arm), Vector2(mx, my + arm), COLOR_TICK, 1.0)
+						tick_pts.append(Vector2(mx - arm, my))
+						tick_pts.append(Vector2(mx + arm, my))
+						tick_pts.append(Vector2(mx, my - arm))
+						tick_pts.append(Vector2(mx, my + arm))
 						my += maj_step
 					mx += maj_step
+				if tick_pts.size() >= 2:
+					draw_multiline(tick_pts, COLOR_TICK, 1.0)
 
 			# Luminous faint golden Cartesian axes X (y=0) and Y (x=0)
 			if min_y <= 0.0 and max_y >= 0.0:
@@ -187,12 +213,14 @@ class _DraftingFloor extends Node2D:
 			var font := ThemeDB.fallback_font
 			if font != null and zoom_x >= 0.45:
 				var font_sz := 10
+				var axis_tick_pts := PackedVector2Array()
 				if min_y <= 24.0 and max_y >= -24.0:
 					mx = mx0
 					while mx <= max_x:
 						var tile_x := int(round(mx / float(TILE_SIZE)))
 						if tile_x != 0:
-							draw_line(Vector2(mx, -3.5), Vector2(mx, 3.5), COLOR_AXIS_CORE, 1.2)
+							axis_tick_pts.append(Vector2(mx, -3.5))
+							axis_tick_pts.append(Vector2(mx, 3.5))
 							var lbl := "+%d" % tile_x if tile_x > 0 else str(tile_x)
 							draw_string(font, Vector2(mx + 4.0, 12.0), lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, font_sz, COLOR_AXIS_TEXT)
 						mx += maj_step
@@ -206,7 +234,8 @@ class _DraftingFloor extends Node2D:
 					while my <= max_y:
 						var tile_y := int(round(my / float(TILE_SIZE)))
 						if tile_y != 0:
-							draw_line(Vector2(-3.5, my), Vector2(3.5, my), COLOR_AXIS_CORE, 1.2)
+							axis_tick_pts.append(Vector2(-3.5, my))
+							axis_tick_pts.append(Vector2(3.5, my))
 							var lbl := "+%d" % tile_y if tile_y > 0 else str(tile_y)
 							draw_string(font, Vector2(6.0, my + 3.5), lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, font_sz, COLOR_AXIS_TEXT)
 						my += maj_step
@@ -214,24 +243,26 @@ class _DraftingFloor extends Node2D:
 					if y_label_pos > 96.0:
 						draw_string(font, Vector2(8.0, y_label_pos), "+Y", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, COLOR_FRAME_GOLD)
 
+				if axis_tick_pts.size() >= 2:
+					draw_multiline(axis_tick_pts, COLOR_AXIS_CORE, 1.2)
+
 		# Refined architectural blueprint frame around MapBounds
 		var outer := bounds_rect
 		var inner := bounds_rect.grow(-6.0)
 		draw_rect(outer, COLOR_FRAME_OUTER, false, 2.0)
 		draw_rect(inner, COLOR_FRAME_INNER, false, 1.0)
 		var b_len := 28.0
-		var corners := [
-			[outer.position, Vector2(1, 0), Vector2(0, 1)],
-			[Vector2(outer.end.x, outer.position.y), Vector2(-1, 0), Vector2(0, 1)],
-			[Vector2(outer.position.x, outer.end.y), Vector2(1, 0), Vector2(0, -1)],
-			[outer.end, Vector2(-1, 0), Vector2(0, -1)],
-		]
-		for c in corners:
-			var pt: Vector2 = c[0]
-			var dx_v: Vector2 = c[1]
-			var dy_v: Vector2 = c[2]
-			draw_line(pt, pt + dx_v * b_len, COLOR_FRAME_GOLD, 2.5)
-			draw_line(pt, pt + dy_v * b_len, COLOR_FRAME_GOLD, 2.5)
+		var bracket_pts := PackedVector2Array([
+			outer.position, outer.position + Vector2(b_len, 0.0),
+			outer.position, outer.position + Vector2(0.0, b_len),
+			Vector2(outer.end.x, outer.position.y), Vector2(outer.end.x - b_len, outer.position.y),
+			Vector2(outer.end.x, outer.position.y), Vector2(outer.end.x, outer.position.y + b_len),
+			Vector2(outer.position.x, outer.end.y), Vector2(outer.position.x + b_len, outer.end.y),
+			Vector2(outer.position.x, outer.end.y), Vector2(outer.position.x, outer.end.y - b_len),
+			outer.end, outer.end - Vector2(b_len, 0.0),
+			outer.end, outer.end - Vector2(0.0, b_len),
+		])
+		draw_multiline(bracket_pts, COLOR_FRAME_GOLD, 2.5)
 
 
 class _FloatingPopups extends Node2D:
@@ -756,6 +787,15 @@ func _on_world_tech_unlocked(tech_id: StringName) -> void:
 	_floating_popups.spawn(_get_nexus_popup_anchor() + Vector2(0.0, -24.0), "★ %s: %s" % [verb, title], Color(0.702, 0.533, 1.0), 2.3, 13)
 
 
+func _get_camera_view_rect(margin: float = 64.0) -> Rect2:
+	var vp_size := get_viewport_rect().size
+	var cam_pos := camera.position if camera != null else Vector2.ZERO
+	var zoom_x := maxf(0.1, camera.zoom.x) if camera != null else 1.0
+	var zoom_y := maxf(0.1, camera.zoom.y) if camera != null else 1.0
+	var half_view := Vector2((vp_size.x / zoom_x) * 0.5 + margin, (vp_size.y / zoom_y) * 0.5 + margin)
+	return Rect2(cam_pos - half_view, half_view * 2.0)
+
+
 func _process(delta: float) -> void:
 	_update_camera(delta)
 	if _drafting_floor != null:
@@ -766,7 +806,9 @@ func _process(delta: float) -> void:
 		_floating_popups.step(delta)
 	_step_simulation(delta)
 	_update_autosave(delta)
-	_update_hover_and_ghost()
+	_update_hover_and_ghost(delta)
+	if building_system != null and building_system.has_method("update_visuals"):
+		building_system.update_visuals(delta, _get_camera_view_rect(64.0))
 
 
 func _update_camera(delta: float) -> void:
@@ -805,6 +847,8 @@ func _update_camera(delta: float) -> void:
 	# Apply damped zoom BEFORE clamping camera position
 	var zoom_alpha: float = 1.0 - exp(-12.0 * delta)
 	camera.zoom = camera.zoom.lerp(target_zoom, zoom_alpha)
+	if camera.zoom.distance_squared_to(target_zoom) < 0.00000025:
+		camera.zoom = target_zoom
 
 	var half_w: float = (vp_size.x / maxf(0.05, camera.zoom.x)) * 0.5
 	var half_h: float = (vp_size.y / maxf(0.05, camera.zoom.y)) * 0.5
@@ -846,11 +890,14 @@ func _update_autosave(delta: float) -> void:
 		save_to_slot(sm.SLOT_AUTOSAVE, true)
 
 
-func _update_hover_and_ghost() -> void:
+func _update_hover_and_ghost(delta: float = 0.0) -> void:
 	var modal_open := _is_any_modal_open()
 	if modal_open:
 		_ghost_overlay.visible = false
+		_ghost_last_mode = 0
 		wire_tooltip.hide_tooltip()
+		_last_wire_inspect_tile = INVALID_TILE
+		_wire_inspect_timer = 0.0
 		_set_hovered_building(null)
 		return
 
@@ -862,35 +909,52 @@ func _update_hover_and_ghost() -> void:
 		var eff_fp := BuildingBase.get_rotated_footprint(placing_def.footprint, placing_rot)
 		var origin := grid_system.world_to_origin_tile(world_pos, eff_fp)
 		var valid := grid_system.can_place(origin, eff_fp) and economy_manager.can_afford(placing_def.build_cost_credits)
-		_ghost_overlay.def = placing_def
-		_ghost_overlay.origin_tile = origin
-		_ghost_overlay.rot_steps = placing_rot
-		_ghost_overlay.is_valid = valid
-		_ghost_overlay.show_delete_cursor = false
-		_ghost_overlay.visible = true
-		_ghost_overlay.queue_redraw()
+		if _ghost_last_mode != 1 or _ghost_last_def != placing_def or _ghost_last_tile != origin or _ghost_last_rot != placing_rot or _ghost_last_valid != valid:
+			_ghost_last_mode = 1
+			_ghost_last_def = placing_def
+			_ghost_last_tile = origin
+			_ghost_last_rot = placing_rot
+			_ghost_last_valid = valid
+			_ghost_overlay.def = placing_def
+			_ghost_overlay.origin_tile = origin
+			_ghost_overlay.rot_steps = placing_rot
+			_ghost_overlay.is_valid = valid
+			_ghost_overlay.show_delete_cursor = false
+			_ghost_overlay.visible = true
+			_ghost_overlay.queue_redraw()
 		wire_tooltip.hide_tooltip()
+		_last_wire_inspect_tile = INVALID_TILE
+		_wire_inspect_timer = 0.0
 		_set_hovered_building(null)
 		_clear_wire_hover()
 		return
 
 	if current_state == ToolState.DELETING and not mouse_over_ui:
-		_ghost_overlay.def = null
-		_ghost_overlay.delete_tile = tile
-		_ghost_overlay.show_delete_cursor = true
-		_ghost_overlay.visible = true
-		_ghost_overlay.queue_redraw()
+		if _ghost_last_mode != 2 or _ghost_last_tile != tile:
+			_ghost_last_mode = 2
+			_ghost_last_tile = tile
+			_ghost_overlay.def = null
+			_ghost_overlay.delete_tile = tile
+			_ghost_overlay.show_delete_cursor = true
+			_ghost_overlay.visible = true
+			_ghost_overlay.queue_redraw()
 		var b := building_system.get_building_at_tile(tile)
 		_set_hovered_building(b)
 		wire_tooltip.hide_tooltip()
+		_last_wire_inspect_tile = INVALID_TILE
+		_wire_inspect_timer = 0.0
 		_clear_wire_hover()
 		return
 
-	_ghost_overlay.visible = false
+	if _ghost_last_mode != 0:
+		_ghost_overlay.visible = false
+		_ghost_last_mode = 0
 
 	if current_state == ToolState.DRAWING_WIRE and not mouse_over_ui:
 		_set_hovered_building(null)
 		wire_tooltip.hide_tooltip()
+		_last_wire_inspect_tile = INVALID_TILE
+		_wire_inspect_timer = 0.0
 		if wire_system != null and wire_system.has_method("set_hover_tile"):
 			wire_system.set_hover_tile(tile)
 			wire_system.set("preview_tier", active_wire_tier)
@@ -902,17 +966,30 @@ func _update_hover_and_ghost() -> void:
 	if mouse_over_ui:
 		_set_hovered_building(null)
 		wire_tooltip.hide_tooltip()
+		_last_wire_inspect_tile = INVALID_TILE
+		_wire_inspect_timer = 0.0
 		return
 
 	var hov_b := building_system.get_building_at_tile(tile)
 	_set_hovered_building(hov_b)
 	if hov_b != null:
 		wire_tooltip.hide_tooltip()
+		_last_wire_inspect_tile = INVALID_TILE
+		_wire_inspect_timer = 0.0
 	elif wire_system != null and wire_system.has_method("inspect_wire") and wire_system.has_wire(tile):
-		var info: Dictionary = wire_system.inspect_wire(tile)
-		wire_tooltip.update_inspection(info, get_viewport().get_mouse_position())
+		_wire_inspect_timer += delta
+		var tile_changed := (tile != _last_wire_inspect_tile)
+		if tile_changed or _wire_inspect_timer >= WIRE_INSPECT_INTERVAL_SEC:
+			_last_wire_inspect_tile = tile
+			_wire_inspect_timer = 0.0
+			var info: Dictionary = wire_system.inspect_wire(tile)
+			wire_tooltip.update_inspection(info, get_viewport().get_mouse_position())
+		elif wire_tooltip.visible:
+			wire_tooltip.reposition(get_viewport().get_mouse_position())
 	else:
 		wire_tooltip.hide_tooltip()
+		_last_wire_inspect_tile = INVALID_TILE
+		_wire_inspect_timer = 0.0
 
 
 func _set_hovered_building(b: BuildingBase) -> void:

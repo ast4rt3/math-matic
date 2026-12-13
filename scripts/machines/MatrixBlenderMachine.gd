@@ -15,6 +15,34 @@ var last_u_str: String = ""
 var last_v_str: String = ""
 var last_result_str: String = ""
 
+# Cached static viewport geometry & reusable draw buffers
+var _blender_cache_ready: bool = false
+var _cached_vp_rect: Rect2 = Rect2()
+var _cached_vp_poly: PackedVector2Array = PackedVector2Array()
+var _cached_vp_outline: PackedVector2Array = PackedVector2Array()
+var _unit_poly: PackedVector2Array = PackedVector2Array()
+var _trans_poly: PackedVector2Array = PackedVector2Array()
+var _trans_outline: PackedVector2Array = PackedVector2Array()
+
+
+func _on_setup() -> void:
+	_unit_poly.resize(5)
+	_trans_poly.resize(4)
+	_trans_outline.resize(5)
+	_rebuild_blender_cache(_cached_well_rect)
+
+
+func _rebuild_blender_cache(well_rect: Rect2) -> void:
+	_cached_vp_rect = Rect2(
+		well_rect.position.x + 5.2,
+		well_rect.position.y + 3.2,
+		well_rect.size.x - 10.4,
+		well_rect.size.y - 11.2
+	)
+	_cached_vp_poly = ThemePal.rounded_rect_points(_cached_vp_rect, 2.0, 4)
+	_cached_vp_outline = _make_closed_polyline(_cached_vp_poly)
+	_blender_cache_ready = true
+
 
 func apply_config(cfg: Dictionary) -> void:
 	if cfg.has("blender_mode"):
@@ -116,10 +144,10 @@ func _on_sim_tick(_tick: int, efficiency: float) -> void:
 		last_result_str = "%s, %s" % [last_u_str, last_v_str]
 		if u.is_error():
 			status = Status.ERROR
-			status_message = ThemePal.format_error_hiccup(u, ThemePal.is_nerdy_mode(self))
+			status_message = ThemePal.format_error_hiccup(u, BuildingBase.cached_nerdy_mode)
 		elif v.is_error():
 			status = Status.ERROR
-			status_message = ThemePal.format_error_hiccup(v, ThemePal.is_nerdy_mode(self))
+			status_message = ThemePal.format_error_hiccup(v, BuildingBase.cached_nerdy_mode)
 		push_output_at_port(out_ports[0], u)
 		push_output_at_port(out_ports[1], v)
 	else:
@@ -127,7 +155,7 @@ func _on_sim_tick(_tick: int, efficiency: float) -> void:
 		last_result_str = res.display_short(6)
 		if res.is_error():
 			status = Status.ERROR
-			status_message = ThemePal.format_error_hiccup(res, ThemePal.is_nerdy_mode(self))
+			status_message = ThemePal.format_error_hiccup(res, BuildingBase.cached_nerdy_mode)
 		push_output_at_port(out_ports[0], res)
 
 
@@ -182,7 +210,7 @@ static func _eval_modpow(a: MathValue, b: MathValue, m: int) -> MathValue:
 
 
 func _get_display_symbol() -> String:
-	var nerdy := ThemePal.is_nerdy_mode(self)
+	var nerdy := BuildingBase.cached_nerdy_mode
 	if blender_mode == MODE_MATRIX:
 		return "[M]" if nerdy else "❖"
 	return "aᵇ%" if nerdy else "🔒"
@@ -202,26 +230,18 @@ func _draw_machine_interior(well_rect: Rect2, accent: Color, font: Font) -> void
 
 
 func _draw_matrix_interior(well_rect: Rect2, accent: Color, font: Font) -> void:
+	if not _blender_cache_ready:
+		_rebuild_blender_cache(well_rect)
 	var flash := clampf(_emit_flash, 0.0, 1.0)
 	var is_err := (status == Status.ERROR)
 	var tint := ThemePal.STATUS_ERROR if is_err else accent
 	var gold := ThemePal.ACCENT_SOURCES
 
-	# Mini 2D coordinate viewport (centered in 3x3 well)
-	var vp := Rect2(
-		well_rect.position.x + 5.2,
-		well_rect.position.y + 3.2,
-		well_rect.size.x - 10.4,
-		well_rect.size.y - 11.2
-	)
+	# Mini 2D coordinate viewport (cached polygon + outline)
+	var vp := _cached_vp_rect
 	var vc := vp.get_center()
-	_draw_rounded_rect(
-		vp,
-		2.0,
-		Color(0.025, 0.045, 0.095, 0.98).lerp(tint, 0.10 * flash),
-		Color(tint.r, tint.g, tint.b, 0.55 + 0.30 * flash),
-		0.95
-	)
+	draw_colored_polygon(_cached_vp_poly, Color(0.025, 0.045, 0.095, 0.98).lerp(tint, 0.10 * flash))
+	draw_polyline(_cached_vp_outline, Color(tint.r, tint.g, tint.b, 0.55 + 0.30 * flash), 0.95, true)
 
 	# Faint reference crosshairs
 	var axis_col := Color(0.55, 0.68, 0.84, 0.20)
@@ -234,32 +254,41 @@ func _draw_matrix_interior(well_rect: Rect2, accent: Color, font: Font) -> void:
 	var e12 := e1 + e2
 
 	# Auto-scale so both unit square and transformed parallelogram fit crisply inside vp
-	var max_coord := 1.25
-	for pt: Vector2 in [e1, e2, e12]:
-		max_coord = maxf(max_coord, maxf(absf(pt.x), absf(pt.y)))
+	var max_coord := maxf(1.25, maxf(maxf(absf(e1.x), absf(e1.y)), maxf(maxf(absf(e2.x), absf(e2.y)), maxf(absf(e12.x), absf(e12.y)))))
 	var half_span := minf(vp.size.x, vp.size.y) * 0.42
 	var scale := half_span / max_coord
 
-	# Ghost original unit square
-	var u0 := vc
-	var u1 := vc + Vector2(1.0, 0.0) * scale
-	var u2 := vc + Vector2(1.0, -1.0) * scale
-	var u3 := vc + Vector2(0.0, -1.0) * scale
-	var unit_poly := PackedVector2Array([u0, u1, u2, u3, u0])
-	draw_polyline(unit_poly, Color(0.65, 0.74, 0.88, 0.25), 0.75, true)
+	# Ghost original unit square (reused buffer)
+	if _unit_poly.size() != 5:
+		_unit_poly.resize(5)
+		_trans_poly.resize(4)
+		_trans_outline.resize(5)
+	_unit_poly[0] = vc
+	_unit_poly[1] = vc + Vector2(scale, 0.0)
+	_unit_poly[2] = vc + Vector2(scale, -scale)
+	_unit_poly[3] = vc + Vector2(0.0, -scale)
+	_unit_poly[4] = vc
+	draw_polyline(_unit_poly, Color(0.65, 0.74, 0.88, 0.25), 0.75, true)
 
-	# Transformed parallelogram (0, e1, e1+e2, e2)
+	# Transformed parallelogram (0, e1, e1+e2, e2) (reused buffers)
 	var p0 := vc
 	var p1 := vc + e1 * scale
 	var p2 := vc + e12 * scale
 	var p3 := vc + e2 * scale
 	var det := m00 * m11 - m01 * m10
 	var fill_base := tint if det >= 0 else ThemePal.ACCENT_FORMULAS
-	var poly := PackedVector2Array([p0, p1, p2, p3])
-	draw_colored_polygon(poly, Color(fill_base.r, fill_base.g, fill_base.b, 0.26 + 0.24 * flash))
+	_trans_poly[0] = p0
+	_trans_poly[1] = p1
+	_trans_poly[2] = p2
+	_trans_poly[3] = p3
+	draw_colored_polygon(_trans_poly, Color(fill_base.r, fill_base.g, fill_base.b, 0.26 + 0.24 * flash))
 
-	var outline := PackedVector2Array([p0, p1, p2, p3, p0])
-	draw_polyline(outline, fill_base.lightened(0.28 + 0.20 * flash), 1.0, true)
+	_trans_outline[0] = p0
+	_trans_outline[1] = p1
+	_trans_outline[2] = p2
+	_trans_outline[3] = p3
+	_trans_outline[4] = p0
+	draw_polyline(_trans_outline, fill_base.lightened(0.28 + 0.20 * flash), 1.0, true)
 
 	# Colored basis vectors e1 (cyan) & e2 (gold)
 	draw_line(p0, p1, tint.lightened(0.25), 1.35, true)
@@ -270,7 +299,7 @@ func _draw_matrix_interior(well_rect: Rect2, accent: Color, font: Font) -> void:
 
 	# Compact knob readout tucked cleanly along bottom
 	if font != null:
-		var nerdy := ThemePal.is_nerdy_mode(self)
+		var nerdy := BuildingBase.cached_nerdy_mode
 		var readout := ("[%d,%d;%d,%d]" % [m00, m01, m10, m11]) if nerdy else "Mix 2×2"
 		_draw_centered_text(font, Vector2(well_rect.get_center().x, well_rect.end.y - 4.0), readout.left(11), 6, ThemePal.TEXT_PRIMARY, true)
 
@@ -313,7 +342,7 @@ func _draw_modpow_interior(well_rect: Rect2, accent: Color, font: Font) -> void:
 
 	# Center dial label ("mod m") + bottom live result
 	if font != null:
-		var nerdy := ThemePal.is_nerdy_mode(self)
+		var nerdy := BuildingBase.cached_nerdy_mode
 		var center_txt := "m=%d" % modulus if nerdy else "mod %d" % modulus
 		if center_txt.length() > 6:
 			center_txt = "%d" % modulus

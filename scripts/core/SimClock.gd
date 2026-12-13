@@ -3,8 +3,9 @@ class_name SimClock
 
 const TICKS_PER_SECOND: float = 20.0
 const FIXED_DT: float = 0.05
-const MAX_TICKS_PER_FRAME: int = 8
-const MAX_FRAME_DELTA: float = 0.25
+const MAX_TICKS_PER_FRAME: int = 4
+const MAX_DELTA: float = 0.15
+const MAX_FRAME_DELTA: float = MAX_DELTA
 
 var game_speed: float = 1.0
 var current_tick: int = 0

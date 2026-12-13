@@ -111,7 +111,7 @@ func _generate_next_value() -> MathValue:
 
 
 func _peek_next_preview() -> String:
-	var nerdy := ThemePal.is_nerdy_mode(self)
+	var nerdy := BuildingBase.cached_nerdy_mode
 	if nerdy:
 		match sequence_type:
 			"evens":

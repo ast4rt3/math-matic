@@ -1,6 +1,8 @@
 extends Node2D
 class_name BuildingSystem
 
+const VISUAL_REDRAW_INTERVAL: float = 0.05 # 20 Hz ambient visual cadence
+
 @export var grid_system: GridSystem
 @export var wire_system: Node2D
 
@@ -12,6 +14,172 @@ var current_sim_speed: float = 1.0
 
 var next_building_id: int = 1
 var buildings_by_id: Dictionary = {} # int -> BuildingBase
+
+# Performance caches (maintained on place/remove/clear/recompile)
+var _sorted_buildings: Array[BuildingBase] = []
+var _core_building: CoreBuilding = null
+var _port_accept_cache: Dictionary = {} # (bid << 8) | port_idx -> bool
+var _direct_output_links: Dictionary = {} # (src_bid << 8) | src_port_idx -> [target: BuildingBase, t_pidx: int]
+var _compute_totals_dirty: bool = true
+var _cached_compute_draw: float = 0.0
+var _cached_compute_bonus: float = 0.0
+var _visual_redraw_accum: float = 0.0
+
+
+func _ready() -> void:
+	BuildingBase.set_cached_nerdy_mode(BuildingBase.ThemePal.is_nerdy_mode(self))
+	var events := _get_events()
+	if events != null and events.has_signal("nerdy_mode_changed"):
+		if not events.nerdy_mode_changed.is_connected(_on_nerdy_mode_changed):
+			events.nerdy_mode_changed.connect(_on_nerdy_mode_changed)
+
+
+func _on_nerdy_mode_changed(enabled: bool) -> void:
+	BuildingBase.set_cached_nerdy_mode(enabled)
+	for b in _sorted_buildings:
+		if is_instance_valid(b):
+			b.on_nerdy_mode_changed()
+
+
+func update_visuals(delta: float, view_rect: Rect2 = Rect2()) -> void:
+	_visual_redraw_accum += delta
+	if _visual_redraw_accum < VISUAL_REDRAW_INTERVAL:
+		return
+	var step_dt := minf(_visual_redraw_accum, 0.25)
+	_visual_redraw_accum = fmod(_visual_redraw_accum, VISUAL_REDRAW_INTERVAL)
+
+	var use_cull := view_rect.size.x > 0.0 and view_rect.size.y > 0.0
+	var cull_rect := view_rect.grow(32.0) if use_cull else Rect2()
+
+	for b in _sorted_buildings:
+		if not is_instance_valid(b):
+			continue
+		if use_cull and not b.selected and not b.hovered and not cull_rect.intersects(b.world_rect):
+			continue
+		b.step_visual(step_dt)
+
+
+func invalidate_compute_cache() -> void:
+	_compute_totals_dirty = true
+
+
+func _recompute_compute_totals() -> void:
+	var draw_total := 0.0
+	var bonus_total := 0.0
+	for b in _sorted_buildings:
+		if is_instance_valid(b):
+			draw_total += b.get_compute_draw()
+			bonus_total += b.get_compute_bonus()
+	_cached_compute_draw = draw_total
+	_cached_compute_bonus = bonus_total
+	_compute_totals_dirty = false
+
+
+func _insert_sorted_building(b: BuildingBase) -> void:
+	var bid := b.building_id
+	var n := _sorted_buildings.size()
+	if n == 0 or _sorted_buildings[n - 1].building_id < bid:
+		_sorted_buildings.append(b)
+		return
+	# Binary search insertion by building_id
+	var lo := 0
+	var hi := n
+	while lo < hi:
+		var mid := (lo + hi) >> 1
+		if _sorted_buildings[mid].building_id < bid:
+			lo = mid + 1
+		else:
+			hi = mid
+	_sorted_buildings.insert(lo, b)
+
+
+func _remove_sorted_building(b: BuildingBase, bid: int) -> void:
+	var idx := _sorted_buildings.find(b)
+	if idx >= 0:
+		_sorted_buildings.remove_at(idx)
+		return
+	for i in range(_sorted_buildings.size() - 1, -1, -1):
+		if not is_instance_valid(_sorted_buildings[i]) or _sorted_buildings[i].building_id == bid:
+			_sorted_buildings.remove_at(i)
+
+
+func _register_direct_links_for(b: BuildingBase) -> void:
+	if grid_system == null or b == null:
+		return
+	var bid := b.building_id
+	var bid_shift := bid << 8
+
+	# 1. Outgoing direct links from b's OUTPUT ports to adjacent neighbor INPUT ports
+	for out_pidx in b.get_output_port_indices():
+		var adj_tile := b.get_port_adjacent_tile(out_pidx)
+		var push_dir := b.get_port_world_facing(out_pidx)
+		var target_bid := grid_system.get_building_id_at(adj_tile)
+		if target_bid == -1 or target_bid == bid:
+			continue
+		var target: BuildingBase = buildings_by_id.get(target_bid, null) as BuildingBase
+		if target == null or not is_instance_valid(target):
+			continue
+		for t_pidx in target.get_input_port_indices():
+			if target.get_port_world_tile(t_pidx) != adj_tile:
+				continue
+			var t_facing := target.get_port_world_facing(t_pidx)
+			if t_facing == Vector2i.ZERO or t_facing == -push_dir:
+				_direct_output_links[bid_shift | out_pidx] = [target, t_pidx]
+				break
+
+	# 2. Incoming direct links from adjacent neighbors' OUTPUT ports into b's INPUT ports
+	for in_pidx in b.get_input_port_indices():
+		var in_tile := b.get_port_world_tile(in_pidx)
+		var in_facing := b.get_port_world_facing(in_pidx)
+		var check_dirs: Array[Vector2i]
+		if in_facing == Vector2i.ZERO:
+			check_dirs = [Vector2i.LEFT, Vector2i.RIGHT, Vector2i.UP, Vector2i.DOWN]
+		else:
+			check_dirs = [in_facing]
+		for d in check_dirs:
+			var neighbor_tile := in_tile + d
+			var n_bid := grid_system.get_building_id_at(neighbor_tile)
+			if n_bid == -1 or n_bid == bid:
+				continue
+			var neighbor: BuildingBase = buildings_by_id.get(n_bid, null) as BuildingBase
+			if neighbor == null or not is_instance_valid(neighbor):
+				continue
+			var n_shift := n_bid << 8
+			for n_out_pidx in neighbor.get_output_port_indices():
+				if neighbor.get_port_adjacent_tile(n_out_pidx) != in_tile:
+					continue
+				var n_push_dir := neighbor.get_port_world_facing(n_out_pidx)
+				if in_facing == Vector2i.ZERO or in_facing == -n_push_dir:
+					_direct_output_links[n_shift | n_out_pidx] = [b, in_pidx]
+
+
+func _unregister_direct_links_for(b: BuildingBase, bid: int) -> void:
+	var bid_shift := bid << 8
+	if b != null and is_instance_valid(b):
+		for out_pidx in b.get_output_port_indices():
+			_direct_output_links.erase(bid_shift | out_pidx)
+	# Remove any incoming links targeting this building (or stale entries)
+	var keys := _direct_output_links.keys()
+	for k in keys:
+		if (int(k) >> 8) == bid:
+			_direct_output_links.erase(k)
+			continue
+		var link: Array = _direct_output_links[k]
+		var tgt: BuildingBase = link[0] as BuildingBase
+		if tgt == b or not is_instance_valid(tgt) or tgt.building_id == bid:
+			_direct_output_links.erase(k)
+
+
+func _clear_port_accept_cache_for(b: BuildingBase, bid: int) -> void:
+	var bid_shift := bid << 8
+	if b != null and is_instance_valid(b):
+		for port_idx in b.get_input_port_indices():
+			_port_accept_cache.erase(bid_shift | port_idx)
+	else:
+		var keys := _port_accept_cache.keys()
+		for k in keys:
+			if (int(k) >> 8) == bid:
+				_port_accept_cache.erase(k)
 
 
 func set_managers(p_economy: EconomyManager, p_research: ResearchManager) -> void:
@@ -79,17 +247,27 @@ func place_building(
 	b.setup(bid, def, origin_tile, eff_rot)
 	add_child(b)
 	buildings_by_id[bid] = b
+	_insert_sorted_building(b)
+	if b is CoreBuilding:
+		_core_building = b as CoreBuilding
+	_compute_totals_dirty = true
 
 	if grid_system != null:
 		grid_system.register_building(bid, b, def.id, origin_tile, eff_fp)
 
+	_register_direct_links_for(b)
+
 	if wire_system != null and wire_system.has_method("register_input_port"):
+		var has_set_accept := wire_system.has_method("set_port_can_accept")
+		var bid_shift := bid << 8
 		for port_idx in b.get_input_port_indices():
 			var w_tile := b.get_port_world_tile(port_idx)
 			var w_facing := b.get_port_world_facing(port_idx)
 			wire_system.register_input_port(w_tile, bid, port_idx, w_facing)
-			if wire_system.has_method("set_port_can_accept"):
-				wire_system.set_port_can_accept(bid, port_idx, b.can_accept_at_port(port_idx))
+			var can_acc := b.can_accept_at_port(port_idx)
+			if has_set_accept:
+				wire_system.set_port_can_accept(bid, port_idx, can_acc)
+				_port_accept_cache[bid_shift | port_idx] = can_acc
 
 	var events := _get_events()
 	if events != null:
@@ -131,12 +309,19 @@ func remove_building(building_id: int) -> bool:
 
 	var def_id: StringName = b.definition.id if (b != null and is_instance_valid(b) and b.definition != null) else &""
 
+	_unregister_direct_links_for(b, building_id)
+	_clear_port_accept_cache_for(b, building_id)
+
 	if wire_system != null and wire_system.has_method("unregister_building_ports"):
 		wire_system.unregister_building_ports(building_id)
 	if grid_system != null:
 		grid_system.unregister_building(building_id)
 
 	buildings_by_id.erase(building_id)
+	_remove_sorted_building(b, building_id)
+	if b == _core_building:
+		_core_building = null
+	_compute_totals_dirty = true
 	if b != null and is_instance_valid(b):
 		b.queue_free()
 
@@ -148,8 +333,9 @@ func remove_building(building_id: int) -> bool:
 
 
 func tick_buildings(tick: int, compute_efficiency: float = 1.0) -> void:
+	var has_ws := wire_system != null
 	# 1. Drain pending deliveries from FastWireSystem into building input ports
-	if wire_system != null and wire_system.has_method("drain_deliveries"):
+	if has_ws and wire_system.has_method("drain_deliveries"):
 		var deliveries: Array = wire_system.drain_deliveries()
 		for entry in deliveries:
 			if not (entry is Array) or entry.size() < 8:
@@ -169,61 +355,82 @@ func tick_buildings(tick: int, compute_efficiency: float = 1.0) -> void:
 			)
 			b.receive_at_port(port_idx, mv)
 
-	# 2. Tick all buildings in deterministic ID order
-	var ids: Array = buildings_by_id.keys()
-	ids.sort()
-	for bid in ids:
-		var b: BuildingBase = buildings_by_id.get(bid, null) as BuildingBase
-		if b == null or not is_instance_valid(b):
+	# 2. Tick all buildings in deterministic ID order (using pre-sorted array, zero allocations)
+	for b in _sorted_buildings:
+		if not is_instance_valid(b):
 			continue
 		b.sim_tick(tick, compute_efficiency)
 
-	# 3. Push ready items from OUTPUT ports to adjacent wire or directly to adjacent building INPUT port
-	for bid in ids:
-		var b: BuildingBase = buildings_by_id.get(bid, null) as BuildingBase
-		if b == null or not is_instance_valid(b):
+	# 3. Push ready items from OUTPUT ports to cached direct neighbor or adjacent wire
+	var ws_has_wire := has_ws and wire_system.has_method("has_wire")
+	var ws_get_type := has_ws and wire_system.has_method("get_wire_type")
+	var ws_accept := has_ws and wire_system.has_method("accept_math_item")
+	for b in _sorted_buildings:
+		if not is_instance_valid(b):
 			continue
-		for port_idx in b.get_output_port_indices():
+		var out_ports := b.get_output_port_indices()
+		if out_ports.is_empty():
+			continue
+		var bid_shift := b.building_id << 8
+		for port_idx in out_ports:
 			if not b.has_output_at_port(port_idx):
 				continue
 			var mv: MathValue = b.peek_output_at_port(port_idx) as MathValue
 			if mv == null:
 				continue
-			var adj_tile := b.get_port_adjacent_tile(port_idx)
-			var push_dir := b.get_port_world_facing(port_idx)
 
-			if _try_direct_building_handoff(b, port_idx, adj_tile, push_dir, mv):
-				continue
-
-			if wire_system != null and wire_system.has_method("has_wire") and wire_system.has_wire(adj_tile):
-				# Do not push backward into a classic wire whose direction points back into this building
-				if wire_system.has_method("get_wire_type") and wire_system.get_wire_type(adj_tile) == "wire":
-					var wdir: Vector2i = wire_system.get_wire_dir(adj_tile)
-					if grid_system != null and grid_system.get_building_id_at(adj_tile + wdir) == b.building_id:
-						continue
-				if wire_system.has_method("accept_math_item"):
-					var accepted: bool = wire_system.accept_math_item(
-						adj_tile,
-						push_dir,
-						mv.kind,
-						mv.num,
-						mv.den,
-						mv.fval,
-						mv.error_code,
-						mv.complexity
-					)
-					if accepted:
+			# Fast O(1) cached direct butt-to-butt building handoff
+			var direct_link: Variant = _direct_output_links.get(bid_shift | port_idx, null)
+			if direct_link != null:
+				var target: BuildingBase = direct_link[0] as BuildingBase
+				var t_pidx: int = int(direct_link[1])
+				if target != null and is_instance_valid(target):
+					if target.can_accept_at_port(t_pidx):
 						b.pop_output_at_port(port_idx)
 						_record_machine_field_guide(b, port_idx, mv)
+						target.receive_at_port(t_pidx, mv)
+					continue
 
-	# 4. Sync backpressure for every registered INPUT port
-	if wire_system != null and wire_system.has_method("set_port_can_accept"):
-		for bid in ids:
-			var b: BuildingBase = buildings_by_id.get(bid, null) as BuildingBase
-			if b == null or not is_instance_valid(b):
+			if ws_has_wire:
+				var adj_tile := b.get_port_adjacent_tile(port_idx)
+				if wire_system.has_wire(adj_tile):
+					# Do not push backward into a classic wire whose direction points back into this building
+					if ws_get_type and wire_system.get_wire_type(adj_tile) == "wire":
+						var wdir: Vector2i = wire_system.get_wire_dir(adj_tile)
+						if grid_system != null and grid_system.get_building_id_at(adj_tile + wdir) == b.building_id:
+							continue
+					if ws_accept:
+						var push_dir := b.get_port_world_facing(port_idx)
+						var accepted: bool = wire_system.accept_math_item(
+							adj_tile,
+							push_dir,
+							mv.kind,
+							mv.num,
+							mv.den,
+							mv.fval,
+							mv.error_code,
+							mv.complexity
+						)
+						if accepted:
+							b.pop_output_at_port(port_idx)
+							_record_machine_field_guide(b, port_idx, mv)
+
+	# 4. Sync backpressure ONLY for INPUT ports whose can_accept state actually changed
+	if has_ws and wire_system.has_method("set_port_can_accept"):
+		for b in _sorted_buildings:
+			if not is_instance_valid(b):
 				continue
-			for port_idx in b.get_input_port_indices():
-				wire_system.set_port_can_accept(bid, port_idx, b.can_accept_at_port(port_idx))
+			var in_ports := b.get_input_port_indices()
+			if in_ports.is_empty():
+				continue
+			var bid := b.building_id
+			var bid_shift := bid << 8
+			for port_idx in in_ports:
+				var can_acc := b.can_accept_at_port(port_idx)
+				var key := bid_shift | port_idx
+				if not _port_accept_cache.has(key) or _port_accept_cache[key] != can_acc:
+					_port_accept_cache[key] = can_acc
+					wire_system.set_port_can_accept(bid, port_idx, can_acc)
 
 
 func _try_direct_building_handoff(
@@ -272,43 +479,39 @@ func get_building_at_tile(tile: Vector2i) -> BuildingBase:
 
 
 func get_core_building() -> CoreBuilding:
-	for b in buildings_by_id.values():
+	if _core_building != null and is_instance_valid(_core_building):
+		return _core_building
+	for b in _sorted_buildings:
 		if is_instance_valid(b) and b is CoreBuilding:
-			return b as CoreBuilding
+			_core_building = b as CoreBuilding
+			return _core_building
 	return null
 
 
 func get_all_buildings() -> Array[BuildingBase]:
 	var out: Array[BuildingBase] = []
-	for b in buildings_by_id.values():
-		if is_instance_valid(b) and b is BuildingBase:
-			out.append(b as BuildingBase)
+	for b in _sorted_buildings:
+		if is_instance_valid(b):
+			out.append(b)
 	return out
 
 
 func get_total_compute_draw() -> float:
-	var total := 0.0
-	for b in buildings_by_id.values():
-		if is_instance_valid(b) and b is BuildingBase:
-			total += (b as BuildingBase).get_compute_draw()
-	return total
+	if _compute_totals_dirty:
+		_recompute_compute_totals()
+	return _cached_compute_draw
 
 
 func get_total_compute_bonus() -> float:
-	var total := 0.0
-	for b in buildings_by_id.values():
-		if is_instance_valid(b) and b is BuildingBase:
-			total += (b as BuildingBase).get_compute_bonus()
-	return total
+	if _compute_totals_dirty:
+		_recompute_compute_totals()
+	return _cached_compute_bonus
 
 
 func serialize_buildings() -> Array:
 	var out: Array = []
-	var ids: Array = buildings_by_id.keys()
-	ids.sort()
-	for bid in ids:
-		var b: BuildingBase = buildings_by_id.get(bid, null) as BuildingBase
-		if b == null or not is_instance_valid(b) or b.definition == null:
+	for b in _sorted_buildings:
+		if not is_instance_valid(b) or b.definition == null:
 			continue
 		out.append({
 			"id": b.building_id,
@@ -347,6 +550,7 @@ func deserialize_buildings(data: Array, catalog_lookup: Dictionary = {}) -> void
 			var st: Variant = entry.get("state", {})
 			if st is Dictionary:
 				b.deserialize_state(st)
+	_compute_totals_dirty = true
 
 
 func clear() -> void:
@@ -360,6 +564,13 @@ func clear() -> void:
 		if b != null and is_instance_valid(b):
 			b.queue_free()
 	buildings_by_id.clear()
+	_sorted_buildings.clear()
+	_core_building = null
+	_port_accept_cache.clear()
+	_direct_output_links.clear()
+	_cached_compute_draw = 0.0
+	_cached_compute_bonus = 0.0
+	_compute_totals_dirty = false
 	next_building_id = 1
 
 
