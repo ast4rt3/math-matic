@@ -3,13 +3,18 @@ extends Control
 
 signal closed()
 
-const COLOR_OVERLAY := Color(0.020, 0.032, 0.060, 0.84)
+const UiIconScript := preload("res://scripts/ui/UiIcon.gd")
+
+const COLOR_OVERLAY := Color(0.020, 0.031, 0.059, 0.80) # #05080F @ 80%
 const COLOR_FLOOR := Color(0.043, 0.067, 0.118, 1.0) # #0B111E
+const COLOR_RECESSED := Color(0.035, 0.055, 0.098, 0.96) # #090E19
 const COLOR_BG := Color(0.055, 0.086, 0.149, 0.97) # #0E1626
 const COLOR_CARD := Color(0.078, 0.122, 0.200, 0.96) # #141F33
-const COLOR_CARD_UNLOCKED := Color(0.110, 0.145, 0.205, 0.98)
+const COLOR_CARD_HOVER := Color(0.110, 0.169, 0.275, 0.98) # #1C2B46
+const COLOR_CARD_UNLOCKED := Color(0.102, 0.141, 0.212, 0.98)
 const COLOR_CARD_LOCKED := Color(0.047, 0.071, 0.118, 0.86) # #0C121E
 const COLOR_BORDER := Color(0.165, 0.231, 0.345, 0.92) # #2A3B58
+const COLOR_BORDER_SUBTLE := Color(0.118, 0.169, 0.259, 1.0) # #1E2B42
 const COLOR_HIGHLIGHT := Color(0.243, 0.337, 0.494, 0.92) # #3E567E
 
 const COLOR_GOLD := Color(0.957, 0.725, 0.259, 1.0) # #F4B942
@@ -109,58 +114,64 @@ func _build_shell() -> void:
 	add_child(margin)
 
 	var frame := PanelContainer.new()
-	var frame_sb := _make_style(COLOR_BG, COLOR_GOLD, 12, 1, 16)
-	frame_sb.border_width_top = 3
+	var frame_sb := _make_style(COLOR_BG, COLOR_BORDER, 12, 1, 16)
 	frame_sb.shadow_color = Color(0.0, 0.0, 0.0, 0.52)
 	frame_sb.shadow_size = 24
+	frame_sb.shadow_offset = Vector2(0, 4)
 	frame.add_theme_stylebox_override("panel", frame_sb)
 	margin.add_child(frame)
 
 	var vbox := VBoxContainer.new()
-	vbox.add_theme_constant_override("separation", 12)
+	vbox.add_theme_constant_override("separation", 10)
 	frame.add_child(vbox)
 
-	# Header
+	# 2px top gold accent hairline
+	var top_bar := ColorRect.new()
+	top_bar.custom_minimum_size = Vector2(0, 2)
+	top_bar.color = COLOR_GOLD
+	top_bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	vbox.add_child(top_bar)
+
+	# Header: UiIcon("book") + FIELD GUIDE + compact N / 12 pill + Nerdy Mode toggle + Close
 	var hdr := HBoxContainer.new()
-	hdr.add_theme_constant_override("separation", 14)
+	hdr.add_theme_constant_override("separation", 12)
+	hdr.alignment = BoxContainer.ALIGNMENT_CENTER
 	vbox.add_child(hdr)
 
-	var title_col := VBoxContainer.new()
-	title_col.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	title_col.add_theme_constant_override("separation", 2)
-	hdr.add_child(title_col)
+	hdr.add_child(UiIconScript.make("book", COLOR_GOLD, 20.0))
 
 	var title := Label.new()
-	title.text = "💡 INVENTOR'S FIELD GUIDE"
-	title.add_theme_font_size_override("font_size", 22)
+	title.text = "FIELD GUIDE"
+	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	title.add_theme_font_size_override("font_size", 20)
 	title.add_theme_color_override("font_color", COLOR_GOLD)
-	title_col.add_child(title)
+	hdr.add_child(title)
 
-	var subtitle := Label.new()
-	subtitle.text = "Build wild contraptions to uncover hidden Aha! Stickers — each trick secretly unlocks a real mathematical superpower."
-	subtitle.add_theme_font_size_override("font_size", 11)
-	subtitle.add_theme_color_override("font_color", COLOR_MUTED)
-	subtitle.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	title_col.add_child(subtitle)
-
-	# Progress pill
+	# Compact progress pill
 	var prog_pill := PanelContainer.new()
-	prog_pill.add_theme_stylebox_override("panel", _make_style(COLOR_FLOOR, Color(0.957, 0.725, 0.259, 0.60), 8, 1, 7))
+	var prog_sb := _make_style(COLOR_RECESSED, Color(0.957, 0.725, 0.259, 0.55), 6, 1, 6)
+	prog_sb.content_margin_left = 10
+	prog_sb.content_margin_right = 10
+	prog_pill.add_theme_stylebox_override("panel", prog_sb)
 	hdr.add_child(prog_pill)
 
 	_progress_label = Label.new()
-	_progress_label.text = "0 / 12 Aha! Stickers Discovered"
-	_progress_label.add_theme_font_size_override("font_size", 13)
+	_progress_label.text = "0 / 12"
+	_progress_label.add_theme_font_size_override("font_size", 12)
 	_progress_label.add_theme_color_override("font_color", COLOR_GOLD)
 	prog_pill.add_child(_progress_label)
 
 	# Live Nerdy Mode toggle
 	var nerdy_pill := PanelContainer.new()
-	nerdy_pill.add_theme_stylebox_override("panel", _make_style(COLOR_FLOOR, Color(0.298, 0.788, 0.941, 0.55), 8, 1, 4))
+	var nerdy_sb := _make_style(COLOR_RECESSED, Color(0.298, 0.788, 0.941, 0.50), 6, 1, 3)
+	nerdy_sb.content_margin_left = 8
+	nerdy_sb.content_margin_right = 6
+	nerdy_pill.add_theme_stylebox_override("panel", nerdy_sb)
 	hdr.add_child(nerdy_pill)
 
 	_nerdy_check = CheckButton.new()
-	_nerdy_check.text = "Nerdy Mode (Show Math Terms)"
+	_nerdy_check.text = "Nerdy Mode"
+	_nerdy_check.tooltip_text = "Show formal mathematical terms and notation"
 	_nerdy_check.focus_mode = Control.FOCUS_NONE
 	_nerdy_check.add_theme_font_size_override("font_size", 12)
 	_nerdy_check.add_theme_color_override("font_color", COLOR_CYAN)
@@ -168,14 +179,20 @@ func _build_shell() -> void:
 	nerdy_pill.add_child(_nerdy_check)
 
 	var close_btn := Button.new()
-	close_btn.text = "Close [Esc]"
-	close_btn.custom_minimum_size = Vector2(104, 36)
+	close_btn.text = "Close"
+	close_btn.tooltip_text = "Close (Esc)"
+	close_btn.custom_minimum_size = Vector2(88, 34)
+	close_btn.add_theme_font_size_override("font_size", 12)
 	close_btn.focus_mode = Control.FOCUS_NONE
 	_style_btn(close_btn, false, COLOR_CYAN)
 	close_btn.pressed.connect(close_modal)
 	hdr.add_child(close_btn)
 
-	vbox.add_child(HSeparator.new())
+	var divider := ColorRect.new()
+	divider.custom_minimum_size = Vector2(0, 1)
+	divider.color = COLOR_BORDER_SUBTLE
+	divider.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	vbox.add_child(divider)
 
 	# Responsive scrollable 3-column grid
 	var scroll := ScrollContainer.new()
@@ -221,7 +238,7 @@ func rebuild() -> void:
 			total_count = stickers.size()
 
 	if is_instance_valid(_progress_label):
-		_progress_label.text = "%d / %d Aha! Stickers Discovered" % [unlocked_count, total_count]
+		_progress_label.text = "%d / %d" % [unlocked_count, total_count]
 
 	if stickers.is_empty():
 		var empty_lbl := Label.new()
@@ -298,24 +315,38 @@ func _create_sticker_card(s: Dictionary, index_num: int) -> PanelContainer:
 		math_lbl.add_theme_color_override("font_color", COLOR_CYAN)
 		math_pill.add_child(math_lbl)
 	else:
+		var lock_row := HBoxContainer.new()
+		lock_row.add_theme_constant_override("separation", 4)
+		lock_row.alignment = BoxContainer.ALIGNMENT_CENTER
+		top_row.add_child(lock_row)
+
+		lock_row.add_child(UiIconScript.make("lock", COLOR_MUTED, 12.0))
+
 		var lock_lbl := Label.new()
-		lock_lbl.text = "🔒 #%d" % index_num
+		lock_lbl.text = "#%d" % index_num
 		lock_lbl.add_theme_font_size_override("font_size", 11)
 		lock_lbl.add_theme_color_override("font_color", COLOR_MUTED)
-		top_row.add_child(lock_lbl)
+		lock_row.add_child(lock_lbl)
 
 	if unlocked:
-		var icon_str: String = str(s.get("icon", "★"))
+		var title_row := HBoxContainer.new()
+		title_row.add_theme_constant_override("separation", 6)
+		title_row.alignment = BoxContainer.ALIGNMENT_CENTER
+		vbox.add_child(title_row)
+
+		title_row.add_child(UiIconScript.make("upgrade", COLOR_GOLD, 14.0))
+
 		var title_lbl := Label.new()
-		title_lbl.text = "%s  %s" % [icon_str, title]
-		title_lbl.add_theme_font_size_override("font_size", 15)
+		title_lbl.text = title
+		title_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		title_lbl.add_theme_font_size_override("font_size", 14)
 		title_lbl.add_theme_color_override("font_color", COLOR_GOLD)
 		title_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-		vbox.add_child(title_lbl)
+		title_row.add_child(title_lbl)
 
 		var blurb_lbl := Label.new()
 		blurb_lbl.text = blurb
-		blurb_lbl.add_theme_font_size_override("font_size", 12)
+		blurb_lbl.add_theme_font_size_override("font_size", 11)
 		blurb_lbl.add_theme_color_override("font_color", COLOR_TEXT)
 		blurb_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		blurb_lbl.size_flags_vertical = Control.SIZE_EXPAND_FILL
@@ -324,8 +355,8 @@ func _create_sticker_card(s: Dictionary, index_num: int) -> PanelContainer:
 		var trigger_hint: String = str(s.get("cozy_trigger", ""))
 		var hint_area: String = str(s.get("hint", STAGE_HINTS.get(stage, "new workshop contraptions")))
 		var title_lbl := Label.new()
-		title_lbl.text = "🔒 Secret Trick #%d" % index_num
-		title_lbl.add_theme_font_size_override("font_size", 14)
+		title_lbl.text = "Secret Trick #%d" % index_num
+		title_lbl.add_theme_font_size_override("font_size", 13)
 		title_lbl.add_theme_color_override("font_color", COLOR_MUTED)
 		vbox.add_child(title_lbl)
 
@@ -345,14 +376,14 @@ func _create_sticker_card(s: Dictionary, index_num: int) -> PanelContainer:
 		vbox.add_child(prog_row)
 
 		var pb := ProgressBar.new()
-		pb.custom_minimum_size = Vector2(0, 8)
+		pb.custom_minimum_size = Vector2(0, 6)
 		pb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		pb.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 		pb.show_percentage = false
 		pb.max_value = float(target)
 		pb.value = float(mini(current, target))
 		var pbg := StyleBoxFlat.new()
-		pbg.bg_color = COLOR_FLOOR
+		pbg.bg_color = COLOR_RECESSED
 		pbg.set_corner_radius_all(3)
 		pb.add_theme_stylebox_override("background", pbg)
 		var fill := StyleBoxFlat.new()
@@ -410,16 +441,17 @@ func _make_style(bg: Color, border: Color, radius: int, bw: int, pad: int) -> St
 
 func _style_btn(btn: Button, active: bool = false, accent: Color = COLOR_CYAN) -> void:
 	var active_bg := Color(
-		lerpf(COLOR_CARD.r, accent.r, 0.24),
-		lerpf(COLOR_CARD.g, accent.g, 0.24),
-		lerpf(COLOR_CARD.b, accent.b, 0.24),
+		lerpf(COLOR_CARD.r, accent.r, 0.22),
+		lerpf(COLOR_CARD.g, accent.g, 0.22),
+		lerpf(COLOR_CARD.b, accent.b, 0.22),
 		0.98
 	)
 	var bg := active_bg if active else COLOR_CARD
-	var border := accent if active else COLOR_HIGHLIGHT
-	btn.add_theme_stylebox_override("normal", _make_style(bg, border, 7, 2 if active else 1, 6))
-	btn.add_theme_stylebox_override("hover", _make_style(bg.lightened(0.08), accent, 7, 2, 6))
-	btn.add_theme_stylebox_override("pressed", _make_style(bg.darkened(0.15), accent, 7, 2, 6))
+	var hover_bg := active_bg.lightened(0.08) if active else COLOR_CARD_HOVER
+	var border := accent if active else COLOR_BORDER
+	btn.add_theme_stylebox_override("normal", _make_style(bg, border, 7, 1, 6))
+	btn.add_theme_stylebox_override("hover", _make_style(hover_bg, accent, 7, 1, 6))
+	btn.add_theme_stylebox_override("pressed", _make_style(bg.darkened(0.15), accent, 7, 1, 6))
 	btn.add_theme_color_override("font_color", COLOR_TEXT)
 
 

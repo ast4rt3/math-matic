@@ -45,13 +45,14 @@ Quick Controls:
 - WASD / Middle-Mouse Drag : Pan camera
 - Mouse Wheel              : Zoom in / out
 - Left-Click machine       : Inspect / configure
-- W                        : Draw Belt   |  X : Belt Overpass  |  Q/E : Rotate Belt
-- R                        : Rotate machine before placing
-- T                        : Open Upgrades   |  G : Open Inventor's Field Guide
+- Left-Click Drag          : Multi-select machines & belts (Copy / Cut / Delete / Save Blueprint)
+- Shift + Left-Drag (or F) : Draw Belt   |  X : Belt Overpass  |  Q/E : Rotate Belt
+- Right-Click / Right-Drag : Instant Delete (or cancel active tool)
+- R                        : Rotate machine or entire blueprint
+- T                        : Open Upgrades   |  G : Field Guide   |  B : Blueprints
 - Space / 1-4              : Pause & Speed (0x / 1x / 2x / 4x)
-- Ctrl+C / Ctrl+V          : Copy & Paste machine blueprints
-- Ctrl+P                   : Pack selected operator chain into a Recipe Box
-- Ctrl+S                   : Quick Save
+- Ctrl+C / Ctrl+X / Ctrl+V : Copy, Cut & Paste multi-entity blueprints
+- Ctrl+B / Ctrl+S          : Save Blueprint / Quick Save
 
 Saves are stored locally in: %APPDATA%\Godot\app_userdata\Math-matic\saves\
 "@

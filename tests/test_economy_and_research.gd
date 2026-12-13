@@ -32,6 +32,7 @@ func _run_all() -> void:
 	_test_sustained_rate_contract()
 	_test_standing_orders_and_slot_expansion()
 	_test_research_dag_and_modifiers()
+	_test_auto_parallel_research_and_thresholds()
 	_test_stage_5_6_upgrades()
 	_test_research_sandbox_unlock()
 	_test_field_guide_manager()
@@ -111,6 +112,8 @@ func _test_game_registry() -> void:
 	var pyth = reg.get_recipe(&"pythagorean")
 	_assert(pyth != null and str(pyth.get("expression")) == "sqrt(a^2 + b^2)", "GameRegistry indexes Pythagorean preset recipe")
 	_assert(pyth != null and str(pyth.get("title")) == "Corner Distance", "GameRegistry uses cozy preset recipe title")
+	var mine_def = reg.get_building(&"mine_1")
+	_assert(mine_def != null and str(mine_def.display_name) == "Miner", "GameRegistry mine_1 display_name is 'Miner'")
 	reg.free()
 
 
@@ -194,6 +197,9 @@ func _test_cozy_flow_streak_and_starter_orders() -> void:
 	econ.ensure_contracts_filled()
 	_assert(econ.active_contracts.size() == 3, "Fresh Tycoon start populates 3 guided starter orders")
 	_assert(econ.active_contracts[0].id == "starter_1" and econ.active_contracts[0].target_count == 8, "starter_1 ships 8x 2")
+	_assert(econ.active_contracts[0].description.contains("Miners") and not econ.active_contracts[0].description.contains("Number Tap"), "starter_1 references Miners")
+	var hint1: Dictionary = econ.active_contracts[0].get_hint_data(false, null)
+	_assert(str(hint1.get("how_to", "")).contains("Miners") and not str(hint1.get("how_to", "")).contains("Number Tap"), "ContractData hint references Miners")
 	_assert(econ.active_contracts[1].id == "starter_2" and econ.active_contracts[1].target_count == 12, "starter_2 ships 12x 4")
 	_assert(econ.active_contracts[2].id == "starter_3" and econ.active_contracts[2].target_count == 15, "starter_3 ships 15x 6")
 	_assert_approx(econ.flow_streak_mult, 1.0, 1e-5, "Flow streak starts at 1.0x")
@@ -349,69 +355,67 @@ func _test_research_dag_and_modifiers() -> void:
 	_assert(not rm.set_active_tech(&"t2_division"), "set_active_tech rejects locked prereq tech")
 	_assert(rm.can_start_tech(&"t1_sub_neg"), "Can start t1_sub_neg with t0_basics unlocked")
 
-	# Complete t1_sub_neg (requires 30x '2' and $25)
-	_assert(rm.set_active_tech(&"t1_sub_neg"), "Set active tech to t1_sub_neg")
+	# Complete t1_sub_neg (requires 100x '2' and 150 Coins)
+	_assert(rm.set_active_tech(&"t1_sub_neg"), "Set active tech compatibility helper accepts t1_sub_neg")
 	var two := _MathValue.from_int(2)
-	for _i in range(29):
-		_assert(rm.on_number_delivered(two), "Delivery advances active research")
+	for _i in range(99):
+		_assert(rm.on_number_delivered(two), "Delivery advances available research")
 	_assert(not rm.try_complete_tech(&"t1_sub_neg", econ), "Cannot complete before meeting full count")
 
 	rm.on_number_delivered(two)
 	# Test insufficient credits check
-	econ.credits = 10.0
-	_assert(not rm.try_complete_tech(&"t1_sub_neg", econ), "Cannot complete without enough credits")
 	econ.credits = 100.0
+	_assert(not rm.try_complete_tech(&"t1_sub_neg", econ), "Cannot complete without enough credits")
+	econ.credits = 200.0
 	_assert(rm.try_complete_tech(&"t1_sub_neg", econ), "Completes t1_sub_neg when requirements & credits met")
-	_assert_approx(econ.credits, 75.0, 1e-5, "Deducts credit_cost ($25) on completion")
+	_assert_approx(econ.credits, 50.0, 1e-5, "Deducts credit_cost (150) on completion")
 	_assert(rm.is_building_unlocked(&"subtractor") and rm.is_building_unlocked(&"negator"), "Unlocks subtractor & negator")
 	_assert(rm.is_digit_unlocked(0) and rm.is_digit_unlocked(2), "Unlocks digits 0 and 2")
 	_assert(rm.get_unlocked_formula_ops().has(&"-"), "Unlocks '-' formula op")
 
-	# Complete t1_multiply (40x '4', $40) so t2_division prereqs are satisfied
-	_assert(rm.set_active_tech(&"t1_multiply"), "Set active tech to t1_multiply")
+	# Complete t1_multiply (120x '4', 220 Coins) without needing set_active_tech
+	econ.credits = 500.0
 	var four := _MathValue.from_int(4)
-	for _i in range(40):
+	for _i in range(120):
 		rm.on_number_delivered(four)
 	_assert(rm.try_complete_tech(&"t1_multiply", econ), "Completes t1_multiply")
 	_assert(rm.can_start_tech(&"t2_division"), "t2_division now available after both T1 prereqs")
 
-	# Complete t1_logistics (50x '3', $35) -> t2_conduits (100x '6', $180)
-	econ.credits = 2000.0
-	rm.set_active_tech(&"t1_logistics")
-	for _i in range(50):
+	# Complete t1_logistics (100x '3', 200 Coins) -> t2_conduits (200x '6', 600 Coins)
+	econ.credits = 10000.0
+	for _i in range(100):
 		rm.on_number_delivered(_MathValue.from_int(3))
 	_assert(rm.try_complete_tech(&"t1_logistics", econ), "Completes t1_logistics")
 
-	rm.set_active_tech(&"t2_conduits")
-	for _i in range(100):
+	for _i in range(200):
 		rm.on_number_delivered(_MathValue.from_int(6))
 	_assert(rm.try_complete_tech(&"t2_conduits", econ), "Completes t2_conduits")
 	_assert_approx(rm.get_wire_speed_multiplier(), 1.25, 1e-5, "t2_conduits boosts wire speed to 1.25x")
 	_assert_approx(rm.get_bonus_compute(), 30.0, 1e-5, "t2_conduits grants +30 compute bonus")
 	_assert(rm.is_digit_unlocked(9), "t2_conduits unlocks digits 4..9")
 
-	# Complete t3_exchange ($600, no number reqs)
-	_assert(rm.try_complete_tech(&"t3_exchange", econ), "Completes t3_exchange with credits only")
+	# Complete t3_exchange (150x Even > 4, 1800 Coins)
+	_assert(not rm.try_complete_tech(&"t3_exchange", econ), "t3_exchange requires 150x Even > 4 before unlock")
+	for _i in range(150):
+		_assert(rm.on_number_delivered(_MathValue.from_int(8)), "Even > 4 advances t3_exchange")
+	_assert(rm.try_complete_tech(&"t3_exchange", econ), "Completes t3_exchange after 150x Even > 4 and 1800 Coins")
 	_assert(rm.has_standing_orders(), "t3_exchange unlocks standing_orders")
 	_assert(rm.get_bonus_contract_slots() == 1, "t3_exchange grants +1 contract slot")
 	_assert_approx(rm.get_market_price_multiplier(), 1.25, 1e-5, "t3_exchange grants 1.25x market price mult")
 
 	# Check rational matcher on t3_formula_2
-	rm.set_active_tech(&"t2_division")
-	for _i in range(60):
+	for _i in range(150):
 		rm.on_number_delivered(_MathValue.from_int(12))
 	_assert(rm.try_complete_tech(&"t2_division", econ), "Completes t2_division")
 
-	rm.set_active_tech(&"t2_formula_1")
-	for _i in range(80):
+	for _i in range(180):
 		rm.on_number_delivered(_MathValue.from_int(15))
 	_assert(rm.try_complete_tech(&"t2_formula_1", econ), "Completes t2_formula_1")
 	_assert(rm.get_formula_complexity_cap() == 6, "t2_formula_1 sets formula_complexity_cap to 6")
 
-	rm.set_active_tech(&"t3_formula_2")
-	# Integer 2 should NOT satisfy rational matcher
+	# Integer 2 should NOT satisfy rational matcher (nor any other currently available tech)
 	_assert(not rm.on_number_delivered(_MathValue.from_int(2)), "Integer does not advance 'rational' requirement")
-	for _i in range(50):
+	for _i in range(150):
 		_assert(rm.on_number_delivered(_MathValue.from_rational(2, 3)), "Fraction advances 'rational' requirement")
 	_assert(rm.try_complete_tech(&"t3_formula_2", econ), "Completes t3_formula_2")
 	_assert(rm.get_formula_complexity_cap() == 14, "t3_formula_2 raises formula_complexity_cap to 14")
@@ -421,10 +425,64 @@ func _test_research_dag_and_modifiers() -> void:
 	rm.free()
 
 
+func _test_auto_parallel_research_and_thresholds() -> void:
+	var rm := _ResearchManager.new()
+	var econ := _EconomyManager.new()
+	econ.credits = 500.0
+
+	# Every non-T0 tech must have number_requirements with count >= 100
+	for node in rm.get_all_techs():
+		if node.tier > 0:
+			_assert(not node.number_requirements.is_empty(), "Non-T0 tech %s has number_requirements" % String(node.id))
+			for req in node.number_requirements:
+				_assert(int(req.get("count", 0)) >= 100, "Tech %s requirement count >= 100 (got %d)" % [String(node.id), int(req.get("count", 0))])
+
+	# Auto-parallel progress without ever calling set_active_tech()
+	_assert(rm.active_tech_id == &"", "active_tech_id starts empty")
+	_assert(rm.on_number_delivered(_MathValue.from_int(2)), "Auto-tracks t1_sub_neg without set_active_tech")
+	_assert(rm.on_number_delivered(_MathValue.from_int(4)), "Auto-tracks t1_multiply without set_active_tech")
+	_assert(rm.on_number_delivered(_MathValue.from_int(3)), "Auto-tracks t1_logistics without set_active_tech")
+	_assert(rm.get_tech_progress(&"t1_sub_neg")[0] == 1, "t1_sub_neg auto-progressed to 1")
+	_assert(rm.get_tech_progress(&"t1_multiply")[0] == 1, "t1_multiply auto-progressed to 1")
+	_assert(rm.get_tech_progress(&"t1_logistics")[0] == 1, "t1_logistics auto-progressed to 1")
+
+	# Locked tech (t2_division requires 12) must NOT advance before prereqs are unlocked
+	_assert(not rm.on_number_delivered(_MathValue.from_int(12)), "Locked tech t2_division ignores 12 before prereqs")
+	_assert(rm.get_tech_progress(&"t2_division")[0] == 0, "t2_division progress remains 0 while locked")
+
+	# Summary helpers: get_ready_techs & get_best_summary_tech
+	_assert(rm.get_ready_techs(econ).is_empty(), "No ready techs initially")
+	for _i in range(19):
+		rm.on_number_delivered(_MathValue.from_int(4)) # t1_multiply now 20/120 > t1_sub_neg 1/100
+	var best_progress := rm.get_best_summary_tech(econ)
+	_assert(best_progress != null and best_progress.id == &"t1_multiply", "get_best_summary_tech picks highest progress ratio")
+
+	for _i in range(99):
+		rm.on_number_delivered(_MathValue.from_int(2)) # t1_sub_neg now 100/100 and affordable
+	var ready_list := rm.get_ready_techs(econ)
+	_assert(ready_list.size() == 1 and ready_list[0].id == &"t1_sub_neg", "get_ready_techs returns ready affordable tech")
+	var best_ready := rm.get_best_summary_tech(econ)
+	_assert(best_ready != null and best_ready.id == &"t1_sub_neg", "get_best_summary_tech prioritizes first ready tech")
+
+	# Simultaneous parallel advancement of TWO available techs sharing the same requirement (100)
+	var rm2 := _ResearchManager.new()
+	rm2.unlocked_techs[&"t3_formula_2"] = true
+	rm2.unlocked_techs[&"t3_exchange"] = true
+	rm2.unlocked_techs[&"t5_pulse_flow"] = true
+	rm2.unlocked_techs[&"t3_powers"] = true
+	_assert(rm2.on_number_delivered(_MathValue.from_int(100)), "Single delivery of 100 advances matching techs")
+	_assert(rm2.get_tech_progress(&"t4_quantum_bus")[0] == 1, "t4_quantum_bus advanced in parallel")
+	_assert(rm2.get_tech_progress(&"t6_prism_vault")[0] == 1, "t6_prism_vault advanced in parallel on same delivery")
+
+	rm2.free()
+	econ.free()
+	rm.free()
+
+
 func _test_stage_5_6_upgrades() -> void:
 	var rm := _ResearchManager.new()
 	var econ := _EconomyManager.new()
-	econ.credits = 5000.0
+	econ.credits = 15000.0
 
 	_assert(not rm.can_start_tech(&"t5_pulse_flow"), "t5_pulse_flow locked before prereqs")
 	_assert(not rm.can_start_tech(&"t6_prism_vault"), "t6_prism_vault locked before prereqs")
@@ -433,10 +491,10 @@ func _test_stage_5_6_upgrades() -> void:
 	rm.unlocked_techs[&"t3_sequences"] = true
 	rm.unlocked_techs[&"t3_formula_2"] = true
 	_assert(rm.can_start_tech(&"t5_pulse_flow"), "t5_pulse_flow available with t3_sequences + t3_formula_2")
-	_assert(rm.set_active_tech(&"t5_pulse_flow"), "Set active tech to t5_pulse_flow")
-	for _i in range(40):
+	for _i in range(200):
 		_assert(rm.on_number_delivered(_MathValue.from_int(13)), "Prime > 10 advances t5_pulse_flow")
-	_assert(rm.try_complete_tech(&"t5_pulse_flow", econ), "Completes t5_pulse_flow (900 Coins)")
+	_assert(rm.try_complete_tech(&"t5_pulse_flow", econ), "Completes t5_pulse_flow (4500 Coins)")
+	_assert_approx(econ.credits, 10500.0, 1e-5, "t5_pulse_flow deducts 4500 Coins")
 	_assert(rm.is_building_unlocked(&"batch_sampler"), "t5_pulse_flow unlocks batch_sampler")
 	_assert(rm.is_building_unlocked(&"speed_sensor"), "t5_pulse_flow unlocks speed_sensor")
 	_assert(rm.is_building_unlocked(&"flow_tank"), "t5_pulse_flow unlocks flow_tank")
@@ -446,10 +504,10 @@ func _test_stage_5_6_upgrades() -> void:
 	# Unlock prereq t3_powers for t6_prism_vault
 	rm.unlocked_techs[&"t3_powers"] = true
 	_assert(rm.can_start_tech(&"t6_prism_vault"), "t6_prism_vault available with t5_pulse_flow + t3_powers")
-	_assert(rm.set_active_tech(&"t6_prism_vault"), "Set active tech to t6_prism_vault")
-	for _i in range(50):
+	for _i in range(250):
 		_assert(rm.on_number_delivered(_MathValue.from_int(100)), "Exact 100 advances t6_prism_vault")
-	_assert(rm.try_complete_tech(&"t6_prism_vault", econ), "Completes t6_prism_vault (1400 Coins)")
+	_assert(rm.try_complete_tech(&"t6_prism_vault", econ), "Completes t6_prism_vault (6500 Coins)")
+	_assert_approx(econ.credits, 4000.0, 1e-5, "t6_prism_vault deducts 6500 Coins")
 	_assert(rm.is_building_unlocked(&"belt_blender"), "t6_prism_vault unlocks belt_blender")
 	_assert(rm.is_building_unlocked(&"vault_scrambler"), "t6_prism_vault unlocks vault_scrambler")
 	_assert_approx(rm.get_bonus_compute(), 190.0, 1e-5, "t6_prism_vault adds +80 compute bonus (total 190)")

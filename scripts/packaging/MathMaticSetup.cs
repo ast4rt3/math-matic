@@ -12,7 +12,7 @@ namespace MathMaticSetup
     public class SetupForm : Form
     {
         private const string AppName = "Math-Matic";
-        private const string AppVersion = "beta_3";
+        private const string AppVersion = "beta_4";
 
         private TextBox _dirBox;
         private CheckBox _desktopChk;

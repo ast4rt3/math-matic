@@ -89,6 +89,7 @@ func _check(cond: bool, msg: String) -> void:
 func _initialize() -> void:
 	_test_game_registry()
 	_test_save_manager_roundtrip()
+	_test_save_manager_blueprints()
 	_test_factory_end_to_end()
 
 	print("Integration & Save Tests: %d passed, %d failed" % [_passed, _failed])
@@ -107,6 +108,8 @@ func _test_game_registry() -> void:
 	_check(techs.size() == 17, "GameRegistry loads all 17 tech nodes (got %d)" % techs.size())
 	_check(recipes.size() == 10, "GameRegistry loads all 10 formula recipes (got %d)" % recipes.size())
 	_check(reg.get_building(&"core") != null, "GameRegistry contains core")
+	var mine_def = reg.get_building(&"mine_1")
+	_check(mine_def != null and str(mine_def.display_name) == "Miner", "GameRegistry mine_1 is renamed to 'Miner'")
 	_check(reg.get_building(&"formula_mk1") != null, "GameRegistry contains formula_mk1")
 	_check(reg.get_building(&"speed_sensor") != null, "GameRegistry contains Stage 5 speed_sensor")
 	_check(reg.get_building(&"belt_blender") != null, "GameRegistry contains Stage 6 belt_blender")
@@ -160,6 +163,61 @@ func _test_save_manager_roundtrip() -> void:
 	sm.free()
 
 
+func _test_save_manager_blueprints() -> void:
+	var sm: Node = SaveManagerScript.new()
+	var before_count: int = sm.load_blueprints().size()
+
+	var bp_payload := {
+		"size": [4, 3],
+		"buildings": [
+			{"def_id": "mine_1", "rel_tile": [0, 0], "rot": 0, "config": {"constant_value": 1}},
+			{"def_id": "adder", "rel_tile": [2, 0], "rot": 0, "config": {}},
+		],
+		"wires": [
+			{"rel_tile": [1, 0], "type": "wire", "tier": 1, "dirs": [[1, 0]]},
+		],
+	}
+
+	var saved1: Dictionary = sm.save_blueprint("  Test Adder Row  ", bp_payload)
+	var id1: String = str(saved1.get("id", ""))
+	_check(not id1.is_empty(), "save_blueprint generates non-empty unique id")
+	_check(str(saved1.get("name", "")) == "Test Adder Row", "save_blueprint trims and stores name")
+	_check(int(saved1.get("building_count", -1)) == 2, "save_blueprint records building_count == 2")
+	_check(int(saved1.get("wire_count", -1)) == 1, "save_blueprint records wire_count == 1")
+	_check(not str(saved1.get("created_at", "")).is_empty(), "save_blueprint stores created_at timestamp")
+
+	var saved2: Dictionary = sm.save_blueprint("Second Blueprint", bp_payload)
+	var id2: String = str(saved2.get("id", ""))
+	_check(not id2.is_empty() and id2 != id1, "Consecutive save_blueprint calls generate distinct ids")
+
+	# Load via a fresh SaveManager instance to verify disk persistence
+	var sm2: Node = SaveManagerScript.new()
+	var loaded_all: Array[Dictionary] = sm2.load_blueprints()
+	_check(loaded_all.size() == before_count + 2, "load_blueprints persists saved entries on disk")
+
+	# Rename first blueprint
+	_check(not sm2.rename_blueprint(id1, "   "), "rename_blueprint rejects blank name")
+	_check(not sm2.rename_blueprint("nonexistent_bp_id", "New Name"), "rename_blueprint rejects unknown id")
+	_check(sm2.rename_blueprint(id1, "Renamed Adder Row"), "rename_blueprint succeeds for valid id")
+
+	var after_rename: Array[Dictionary] = sm.load_blueprints()
+	var found_renamed := false
+	for bp in after_rename:
+		if str(bp.get("id", "")) == id1 and str(bp.get("name", "")) == "Renamed Adder Row":
+			found_renamed = true
+			break
+	_check(found_renamed, "Renamed blueprint persists across load_blueprints")
+
+	# Delete both test blueprints
+	_check(sm.delete_blueprint(id1), "delete_blueprint removes first test blueprint")
+	_check(not sm.delete_blueprint(id1), "delete_blueprint returns false for already deleted id")
+	_check(sm.delete_blueprint(id2), "delete_blueprint removes second test blueprint")
+	_check(sm2.load_blueprints().size() == before_count, "Blueprint count restored to initial state after cleanup")
+
+	sm2.free()
+	sm.free()
+
+
 func _test_factory_end_to_end() -> void:
 	# Pipeline: Mine(1) + Mine(1) -> Adder(2) -> FormulaMachine(a^2 + 3 -> 7) -> Core -> Economy + Research(t2_logic requires 7!)
 	var host := Node2D.new()
@@ -182,14 +240,14 @@ func _test_factory_end_to_end() -> void:
 
 	var rm := ResearchManager.new()
 	host.add_child(rm)
-	# Unlock prerequisites so t2_logic (requires 50 x 7) is trackable and ^ op is unlocked for FormulaMachine
+	# Unlock prerequisites so t2_logic (requires 120 x 7) auto-tracks in parallel and ^ op is unlocked for FormulaMachine
 	rm.unlocked_techs[&"t1_sub_neg"] = true
 	rm.unlocked_techs[&"t1_logistics"] = true
 	rm.unlocked_techs[&"t1_multiply"] = true
 	rm.unlocked_techs[&"t2_division"] = true
 	rm.unlocked_techs[&"t2_formula_1"] = true
 	rm.unlocked_techs[&"t3_powers"] = true
-	_check(rm.set_active_tech(&"t2_logic"), "t2_logic set as active research (tracks deliveries of '7')")
+	_check(rm.active_tech_id == &"", "No manual active_tech_id required for t2_logic auto-tracking")
 
 	var econ := EconomyManager.new()
 	econ.research_manager = rm
@@ -251,8 +309,8 @@ func _test_factory_end_to_end() -> void:
 	_check(core.total_delivered > 0, "Core received delivered items (count=%d)" % core.total_delivered)
 	_check(delivered_7 >= 3, "Core inventory received '7' from Mine(1)+Mine(1)->Adder(2)->Formula(a^2+3) (count=%d)" % delivered_7)
 	_check(prog_7 == delivered_7, "ResearchManager t2_logic progressed by delivered '7's (%d == %d)" % [prog_7, delivered_7])
-	# Also verify spot market credits earned when research isn't consuming them:
-	rm.set_active_tech(&"")
+	# Also verify spot market credits earned once t2_logic is unlocked and no longer consuming 7s:
+	rm.unlocked_techs[&"t2_logic"] = true
 	for t in range(241, 321):
 		wire_sys.step_sim(SimClock.FIXED_DT, rm.get_wire_speed_multiplier())
 		bs.tick_buildings(t, econ.get_compute_efficiency())

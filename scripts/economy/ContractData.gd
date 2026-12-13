@@ -50,7 +50,7 @@ func get_progress_text() -> String:
 	if kind == "rate":
 		return "%.1f/%.1f/s (%.1f/%.0fs)" % [current_rate, target_rate, sustain_elapsed, sustain_seconds]
 	if kind == "standing":
-		return "◉ %.2f/ea (%d shipped)" % [per_item_credits, current_count]
+		return "+%.2f/ea (%d shipped)" % [per_item_credits, current_count]
 	return "%d / %d" % [current_count, target_count]
 
 
@@ -82,7 +82,7 @@ func get_hint_data(nerdy: bool = false, research_manager = null) -> Dictionary:
 				if has_mul:
 					how_to = "Multiply any whole number by itself in a Multiplier (2×2 = 4, 3×3 = 9)" + (", or use a Growth Booster (a²)!" if has_pow else "!")
 				else:
-					how_to = "Start easy: 2 + 2 = 4 is a square number! Chain Adders to ship 4s (or unlock Multiplier in ★ Upgrades for 9, 16, 25)."
+					how_to = "Start easy: 2 + 2 = 4 is a square number! Chain Adders to ship 4s (or unlock Multiplier in Upgrades for 9, 16, 25)."
 			if nerdy:
 				how_to += " (Perfect squares n² > %d.)" % min_v
 		"rational":
@@ -90,7 +90,7 @@ func get_hint_data(nerdy: bool = false, research_manager = null) -> Dictionary:
 			if has_div:
 				how_to = "Feed two numbers that don't divide evenly into a Divider set to Exact Slice (e.g. 1 ÷ 2 = 1/2, or 3 ÷ 4 = 3/4)!"
 			else:
-				how_to = "Unlock Divider (Slices & Leftovers) in ★ Upgrades, then divide 1 ÷ 2 or 3 ÷ 4!"
+				how_to = "Unlock Divider (Slices & Leftovers) in Upgrades, then divide 1 / 2 or 3 / 4!"
 			if nerdy:
 				how_to += " (Reduced non-integer fractions p/q ∈ ℚ.)"
 		"prime_gt":
@@ -128,9 +128,9 @@ func get_hint_data(nerdy: bool = false, research_manager = null) -> Dictionary:
 				how_to = "Ship %s fast enough to hold %.1f/s for %.0fs straight — add a second line or faster belts!" % [tgt, target_rate, sustain_seconds]
 			else:
 				if has_mul:
-					how_to = "Combine Number Taps with Adders or Multipliers to craft exact %s and belt them to your Delivery Hub!" % tgt
+					how_to = "Combine Miners with Adders or Multipliers to craft exact %s and belt them to your Delivery Hub!" % tgt
 				else:
-					how_to = "Combine Number Taps with Adders to craft exact %s and belt them to your Delivery Hub!" % tgt
+					how_to = "Combine Miners with Adders to craft exact %s and belt them to your Delivery Hub!" % tgt
 		_:
 			how_to = "Belt matching numbers straight into your Delivery Hub."
 

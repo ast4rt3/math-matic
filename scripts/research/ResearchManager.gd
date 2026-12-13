@@ -1,6 +1,6 @@
 class_name ResearchManager
 extends Node
-## Manages the data-driven tech DAG, active research delivery progress,
+## Manages the data-driven tech DAG, automatic parallel delivery progress,
 ## building/digit/operator unlocks, and global tycoon modifiers.
 
 const _TechNode := preload("res://scripts/research/TechNode.gd")
@@ -87,6 +87,8 @@ func can_start_tech(tech_id: StringName) -> bool:
 
 
 func set_active_tech(tech_id: StringName) -> bool:
+	# Harmless compatibility helper: progress advances automatically in parallel
+	# for all available upgrades without needing manual tracking.
 	if tech_id == &"":
 		active_tech_id = &""
 		active_tech_changed.emit(&"")
@@ -96,6 +98,57 @@ func set_active_tech(tech_id: StringName) -> bool:
 	active_tech_id = tech_id
 	active_tech_changed.emit(tech_id)
 	return true
+
+
+func get_tech_progress_ratio(tech_id: StringName) -> float:
+	var node: _TechNode = tech_nodes.get(tech_id, null)
+	if node == null:
+		return 0.0
+	if is_tech_unlocked(tech_id):
+		return 1.0
+	if node.number_requirements.is_empty():
+		return 1.0
+	var counts: Array = progress.get(tech_id, [])
+	var total_needed: int = 0
+	var total_have: int = 0
+	for i in range(node.number_requirements.size()):
+		var req: Dictionary = node.number_requirements[i]
+		var needed: int = maxi(0, int(req.get("count", 0)))
+		var have: int = clampi(int(counts[i]) if i < counts.size() else 0, 0, needed)
+		total_needed += needed
+		total_have += have
+	if total_needed <= 0:
+		return 1.0
+	return clampf(float(total_have) / float(total_needed), 0.0, 1.0)
+
+
+func get_ready_techs(economy_manager = null) -> Array[_TechNode]:
+	var ready: Array[_TechNode] = []
+	for tid in tech_order:
+		if can_complete_tech(tid, economy_manager):
+			var node: _TechNode = tech_nodes.get(tid, null)
+			if node != null:
+				ready.append(node)
+	return ready
+
+
+func get_best_summary_tech(economy_manager = null) -> _TechNode:
+	var ready := get_ready_techs(economy_manager)
+	if not ready.is_empty():
+		return ready[0]
+	var best_node: _TechNode = null
+	var best_ratio: float = -1.0
+	for tid in tech_order:
+		if not can_start_tech(tid):
+			continue
+		var node: _TechNode = tech_nodes.get(tid, null)
+		if node == null:
+			continue
+		var ratio := get_tech_progress_ratio(tid)
+		if ratio > best_ratio:
+			best_ratio = ratio
+			best_node = node
+	return best_node
 
 
 func get_tech_progress(tech_id: StringName) -> Array[int]:
@@ -138,39 +191,45 @@ func can_complete_tech(tech_id: StringName, economy_manager = null) -> bool:
 
 
 func on_number_delivered(val) -> bool:
-	if active_tech_id == &"" or val == null:
-		return false
-	if is_tech_unlocked(active_tech_id):
-		return false
-	var node: _TechNode = tech_nodes.get(active_tech_id, null)
-	if node == null or node.number_requirements.is_empty():
+	if val == null:
 		return false
 
-	var counts: Array = progress.get(active_tech_id, [])
-	if counts.size() < node.number_requirements.size():
-		var resized: Array[int] = []
-		resized.resize(node.number_requirements.size())
-		for i in range(node.number_requirements.size()):
-			resized[i] = int(counts[i]) if i < counts.size() else 0
-		counts = resized
-		progress[active_tech_id] = counts
+	var events := _get_events()
+	var any_progressed := false
 
-	var progressed := false
-	for i in range(node.number_requirements.size()):
-		var req: Dictionary = node.number_requirements[i]
-		var needed: int = int(req.get("count", 0))
-		if int(counts[i]) >= needed:
+	for tid in tech_order:
+		if is_tech_unlocked(tid) or not can_start_tech(tid):
 			continue
-		if _TechNode.matches_requirement(req, val):
-			counts[i] = int(counts[i]) + 1
-			progressed = true
+		var node: _TechNode = tech_nodes.get(tid, null)
+		if node == null or node.number_requirements.is_empty():
+			continue
 
-	if progressed:
-		research_progress_changed.emit(active_tech_id)
-		var events := _get_events()
-		if events != null:
-			events.research_progress_changed.emit(active_tech_id)
-	return progressed
+		var counts: Array = progress.get(tid, [])
+		if counts.size() < node.number_requirements.size():
+			var resized: Array[int] = []
+			resized.resize(node.number_requirements.size())
+			for i in range(node.number_requirements.size()):
+				resized[i] = int(counts[i]) if i < counts.size() else 0
+			counts = resized
+			progress[tid] = counts
+
+		var node_progressed := false
+		for i in range(node.number_requirements.size()):
+			var req: Dictionary = node.number_requirements[i]
+			var needed: int = int(req.get("count", 0))
+			if int(counts[i]) >= needed:
+				continue
+			if _TechNode.matches_requirement(req, val):
+				counts[i] = int(counts[i]) + 1
+				node_progressed = true
+
+		if node_progressed:
+			any_progressed = true
+			research_progress_changed.emit(tid)
+			if events != null:
+				events.research_progress_changed.emit(tid)
+
+	return any_progressed
 
 
 func try_complete_tech(tech_id: StringName, economy_manager = null) -> bool:
@@ -452,7 +511,7 @@ static func build_default_tech_tree() -> Array[_TechNode]:
 	nodes.append(_make_tech(
 		&"t0_basics",
 		"First Workshop",
-		"Start with the Delivery Hub, Number Taps, Adders, and Basic Belts.",
+		"Start with the Delivery Hub, Miners, Adders, and Basic Belts.",
 		0, Vector2(0, 1),
 		[], 0.0, [],
 		[&"mine_1", &"adder", &"core", &"wire_mk1"],
@@ -465,10 +524,10 @@ static func build_default_tech_tree() -> Array[_TechNode]:
 	nodes.append(_make_tech(
 		&"t1_sub_neg",
 		"Below Zero",
-		"Unlock Subtractors, Sign Flippers, and 0 & 2 taps to explore numbers below zero.",
+		"Unlock Subtractors, Sign Flippers, and 0 & 2 Miner settings to explore numbers below zero.",
 		1, Vector2(1, 0),
-		[&"t0_basics"], 25.0,
-		[{"matcher": "exact", "target": "2", "count": 30, "label": "Value 2"}],
+		[&"t0_basics"], 150.0,
+		[{"matcher": "exact", "target": "2", "count": 100, "label": "Value 2"}],
 		[&"subtractor", &"negator"],
 		[&"-"],
 		[0, 2],
@@ -477,10 +536,10 @@ static func build_default_tech_tree() -> Array[_TechNode]:
 	nodes.append(_make_tech(
 		&"t1_multiply",
 		"Fast Scaling",
-		"Unlock Multipliers and the 3 tap to bundle big numbers in a flash.",
+		"Unlock Multipliers and the 3 Miner setting to bundle big numbers in a flash.",
 		1, Vector2(1, 1),
-		[&"t0_basics"], 40.0,
-		[{"matcher": "exact", "target": "4", "count": 40, "label": "Value 4"}],
+		[&"t0_basics"], 220.0,
+		[{"matcher": "exact", "target": "4", "count": 120, "label": "Value 4"}],
 		[&"multiplier"],
 		[&"*"],
 		[3],
@@ -491,8 +550,8 @@ static func build_default_tech_tree() -> Array[_TechNode]:
 		"Belt Tricks",
 		"Organize busy floors with Belt Splitters, Belt Mergers, and Belt Overpasses.",
 		1, Vector2(1, 2),
-		[&"t0_basics"], 35.0,
-		[{"matcher": "exact", "target": "3", "count": 50, "label": "Value 3"}],
+		[&"t0_basics"], 200.0,
+		[{"matcher": "exact", "target": "3", "count": 100, "label": "Value 3"}],
 		[&"splitter", &"merger", &"crossing"],
 		[],
 		[],
@@ -505,8 +564,8 @@ static func build_default_tech_tree() -> Array[_TechNode]:
 		"Slices & Leftovers",
 		"Unlock Dividers and Leftover Boxes to craft exact slices and clock wrap-arounds.",
 		2, Vector2(2, 0),
-		[&"t1_sub_neg", &"t1_multiply"], 120.0,
-		[{"matcher": "exact", "target": "12", "count": 60, "label": "Value 12"}],
+		[&"t1_sub_neg", &"t1_multiply"], 450.0,
+		[{"matcher": "exact", "target": "12", "count": 150, "label": "Value 12"}],
 		[&"divider", &"modulo"],
 		[&"/", &"%"],
 		[],
@@ -517,8 +576,8 @@ static func build_default_tech_tree() -> Array[_TechNode]:
 		"Smart Sorting",
 		"Route numbers by rules with Smart Sorters and stash extras in Storage Bins.",
 		2, Vector2(2, 1),
-		[&"t1_sub_neg", &"t1_logistics"], 140.0,
-		[{"matcher": "exact", "target": "7", "count": 50, "label": "Value 7"}],
+		[&"t1_sub_neg", &"t1_logistics"], 500.0,
+		[{"matcher": "exact", "target": "7", "count": 120, "label": "Value 7"}],
 		[&"filter", &"buffer"],
 		[&"==", &"!=", &"<", &"<=", &">", &">="],
 		[],
@@ -529,8 +588,8 @@ static func build_default_tech_tree() -> Array[_TechNode]:
 		"Mini Recipe Box",
 		"Pack multi-step chains into a neat Mini Recipe Box with easy fill-in cards.",
 		2, Vector2(2, 2),
-		[&"t1_multiply", &"t1_logistics"], 200.0,
-		[{"matcher": "exact", "target": "15", "count": 80, "label": "Value 15"}],
+		[&"t1_multiply", &"t1_logistics"], 650.0,
+		[{"matcher": "exact", "target": "15", "count": 180, "label": "Value 15"}],
 		[&"formula_mk1"],
 		[],
 		[],
@@ -539,10 +598,10 @@ static func build_default_tech_tree() -> Array[_TechNode]:
 	nodes.append(_make_tech(
 		&"t2_conduits",
 		"Speedy Belts",
-		"Unlock Fast Belts, digits 4–9, +25% belt speed, and +30 Power.",
+		"Unlock Fast Belts, digits 4-9, +25% belt speed, and +30 Power.",
 		2, Vector2(2, 3),
-		[&"t1_logistics"], 180.0,
-		[{"matcher": "exact", "target": "6", "count": 100, "label": "Value 6"}],
+		[&"t1_logistics"], 600.0,
+		[{"matcher": "exact", "target": "6", "count": 200, "label": "Value 6"}],
 		[&"wire_mk2"],
 		[],
 		[4, 5, 6, 7, 8, 9],
@@ -553,10 +612,10 @@ static func build_default_tech_tree() -> Array[_TechNode]:
 	nodes.append(_make_tech(
 		&"t3_sequences",
 		"Pattern Factory",
-		"Unlock the Pattern Maker (counting, evens, unbreakables, spirals) and the −1 tap.",
+		"Unlock the Pattern Maker (counting, evens, unbreakables, spirals) and the -1 Miner setting.",
 		3, Vector2(3, 0),
-		[&"t2_logic"], 350.0,
-		[{"matcher": "prime_gt", "min": 10, "count": 40, "label": "Unbreakable > 10"}],
+		[&"t2_logic"], 1100.0,
+		[{"matcher": "prime_gt", "min": 10, "count": 120, "label": "Unbreakable > 10"}],
 		[&"seq_generator"],
 		[],
 		[-1],
@@ -567,8 +626,8 @@ static func build_default_tech_tree() -> Array[_TechNode]:
 		"Big Boosts",
 		"Unlock Growth Boosters, Un-Squarers, Common Fit cutters, and extra recipe blocks.",
 		3, Vector2(3, 1),
-		[&"t2_division"], 400.0,
-		[{"matcher": "exact", "target": "64", "count": 80, "label": "Value 64"}],
+		[&"t2_division"], 1300.0,
+		[{"matcher": "exact", "target": "64", "count": 200, "label": "Value 64"}],
 		[&"power_op", &"root_op", &"gcd_op"],
 		[&"^", &"sqrt", &"abs", &"floor", &"ceil", &"round", &"min", &"max", &"gcd", &"lcm"],
 		[],
@@ -579,8 +638,8 @@ static func build_default_tech_tree() -> Array[_TechNode]:
 		"Pro Recipe Lab",
 		"Unlock the 3-input Pro Recipe Lab with Snap Blocks, 14 recipe slots, and +50 Power.",
 		3, Vector2(3, 2),
-		[&"t2_division", &"t2_formula_1"], 500.0,
-		[{"matcher": "rational", "count": 50, "label": "Any Fraction"}],
+		[&"t2_division", &"t2_formula_1"], 1600.0,
+		[{"matcher": "rational", "count": 150, "label": "Any Fraction"}],
 		[&"formula_mk2"],
 		[],
 		[],
@@ -591,8 +650,8 @@ static func build_default_tech_tree() -> Array[_TechNode]:
 		"Auto-Sell Market",
 		"Unlock Auto-Sell orders (steady prices!), Power Generators (+40), +1 order slot, and +25% Coins.",
 		3, Vector2(3, 3),
-		[&"t2_conduits"], 600.0,
-		[],
+		[&"t2_conduits"], 1800.0,
+		[{"matcher": "even", "min": 4, "count": 150, "label": "Even > 4"}],
 		[&"compute_gen"],
 		[],
 		[],
@@ -605,8 +664,8 @@ static func build_default_tech_tree() -> Array[_TechNode]:
 		"Master Studio",
 		"Unlock the 4-input Master Studio with waves, curves, If/Else blocks, 30 slots, and +100 Power.",
 		4, Vector2(4, 0),
-		[&"t3_powers", &"t3_formula_2"], 1200.0,
-		[{"matcher": "prime_gt", "min": 50, "count": 60, "label": "Unbreakable > 50"}],
+		[&"t3_powers", &"t3_formula_2"], 3200.0,
+		[{"matcher": "prime_gt", "min": 50, "count": 250, "label": "Unbreakable > 50"}],
 		[&"formula_mk3"],
 		[&"log", &"ln", &"exp", &"sin", &"cos", &"pow", &"if", &"pi", &"e"],
 		[],
@@ -617,8 +676,8 @@ static func build_default_tech_tree() -> Array[_TechNode]:
 		"Turbo Express",
 		"Unlock Turbo Belts, Cloners, and +50% global belt speed across your whole workshop.",
 		4, Vector2(4, 1),
-		[&"t3_formula_2", &"t3_exchange"], 1500.0,
-		[{"matcher": "exact", "target": "100", "count": 120, "label": "Value 100"}],
+		[&"t3_formula_2", &"t3_exchange"], 3800.0,
+		[{"matcher": "exact", "target": "100", "count": 300, "label": "Value 100"}],
 		[&"wire_mk3", &"duplicator"],
 		[],
 		[],
@@ -629,8 +688,8 @@ static func build_default_tech_tree() -> Array[_TechNode]:
 		"Workshop Defense",
 		"Unlock Number Cannons for workshops running with Defense Mode turned on.",
 		4, Vector2(4, 2),
-		[&"t2_logic"], 250.0,
-		[{"matcher": "exact", "target": "10", "count": 40, "label": "Value 10"}],
+		[&"t2_logic"], 900.0,
+		[{"matcher": "exact", "target": "10", "count": 150, "label": "Value 10"}],
 		[&"turret"],
 		[],
 		[],
@@ -643,8 +702,8 @@ static func build_default_tech_tree() -> Array[_TechNode]:
 		"Pulse & Flow Mill",
 		"Track live stream speed, collect running totals, and build smart memory loops.",
 		5, Vector2(5, 0),
-		[&"t3_sequences", &"t3_formula_2"], 900.0,
-		[{"matcher": "prime_gt", "min": 10, "count": 40, "label": "Unbreakable > 10"}],
+		[&"t3_sequences", &"t3_formula_2"], 4500.0,
+		[{"matcher": "prime_gt", "min": 10, "count": 200, "label": "Unbreakable > 10"}],
 		[&"batch_sampler", &"speed_sensor", &"flow_tank", &"memory_step"],
 		[],
 		[],
@@ -655,8 +714,8 @@ static func build_default_tech_tree() -> Array[_TechNode]:
 		"Prism & Vault Works",
 		"Blend two belts together with 4 mix knobs and scramble vault codes!",
 		5, Vector2(5, 1),
-		[&"t5_pulse_flow", &"t3_powers"], 1400.0,
-		[{"matcher": "exact", "target": "100", "count": 50, "label": "Value 100"}],
+		[&"t5_pulse_flow", &"t3_powers"], 6500.0,
+		[{"matcher": "exact", "target": "100", "count": 250, "label": "Value 100"}],
 		[&"belt_blender", &"vault_scrambler"],
 		[],
 		[],

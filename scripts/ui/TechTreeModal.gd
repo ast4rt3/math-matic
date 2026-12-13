@@ -3,13 +3,18 @@ extends Control
 
 signal closed()
 
+const UiIconScript := preload("res://scripts/ui/UiIcon.gd")
+
 # Canonical Mathematical Atelier Palette
-const COLOR_OVERLAY := Color(0.020, 0.032, 0.060, 0.84)
+const COLOR_OVERLAY := Color(0.020, 0.031, 0.059, 0.80) # #05080F @ 80%
 const COLOR_FLOOR := Color(0.043, 0.067, 0.118, 1.0) # #0B111E
+const COLOR_RECESSED := Color(0.035, 0.055, 0.098, 0.96) # #090E19
 const COLOR_BG := Color(0.055, 0.086, 0.149, 0.97) # #0E1626
 const COLOR_CARD := Color(0.078, 0.122, 0.200, 0.96) # #141F33
+const COLOR_CARD_HOVER := Color(0.110, 0.169, 0.275, 0.98) # #1C2B46
 const COLOR_CARD_LOCKED := Color(0.047, 0.071, 0.118, 0.82) # #0C121E
 const COLOR_BORDER := Color(0.165, 0.231, 0.345, 0.92) # #2A3B58
+const COLOR_BORDER_SUBTLE := Color(0.118, 0.169, 0.259, 1.0) # #1E2B42
 const COLOR_HIGHLIGHT := Color(0.243, 0.337, 0.494, 0.92) # #3E567E
 
 const COLOR_GOLD := Color(0.957, 0.725, 0.259, 1.0) # #F4B942
@@ -23,9 +28,9 @@ const COLOR_DIM := Color(0.18, 0.24, 0.34, 0.85)
 const COLOR_TEXT := Color(0.929, 0.949, 0.980, 1.0) # #EDF2FA
 const COLOR_MUTED := Color(0.545, 0.608, 0.706, 1.0) # #8B9BB4
 
-const CARD_SIZE := Vector2(236.0, 168.0)
+const CARD_SIZE := Vector2(236.0, 160.0)
 const COL_SPACING := 284.0
-const ROW_SPACING := 194.0
+const ROW_SPACING := 188.0
 const CANVAS_PAD := Vector2(30.0, 58.0)
 
 const TIER_HEADERS_COZY: Array[Dictionary] = [
@@ -55,13 +60,11 @@ var research_manager: ResearchManager = null
 var _ui_built: bool = false
 var _connected_events: bool = false
 var _title_label: Label = null
-var _subtitle_label: Label = null
-var _legend_done_label: Label = null
-var _legend_active_label: Label = null
 var _credits_label: Label = null
 var _graph_root: Control = null
 var _dag_canvas: _DagCanvas = null
 var _cards_layer: Control = null
+var _last_ready_sig: String = ""
 
 
 class _DagCanvas extends Control:
@@ -160,8 +163,6 @@ func setup(p_economy: EconomyManager, p_research: ResearchManager) -> void:
 			events.credits_changed.connect(_on_credits_event)
 			if events.has_signal("nerdy_mode_changed"):
 				events.connect("nerdy_mode_changed", _on_nerdy_mode_changed)
-		if research_manager != null and not research_manager.active_tech_changed.is_connected(_on_active_changed):
-			research_manager.active_tech_changed.connect(_on_active_changed)
 
 
 func open_modal() -> void:
@@ -206,10 +207,9 @@ func _build_shell() -> void:
 
 	var frame := PanelContainer.new()
 	var frame_sb := _make_style(COLOR_BG, COLOR_BORDER, 12, 1, 16)
-	frame_sb.border_width_top = 3
-	frame_sb.border_color = COLOR_GOLD
 	frame_sb.shadow_color = Color(0.0, 0.0, 0.0, 0.52)
 	frame_sb.shadow_size = 24
+	frame_sb.shadow_offset = Vector2(0, 4)
 	frame.add_theme_stylebox_override("panel", frame_sb)
 	margin.add_child(frame)
 
@@ -217,55 +217,61 @@ func _build_shell() -> void:
 	vbox.add_theme_constant_override("separation", 10)
 	frame.add_child(vbox)
 
-	# Header
+	# 2px top gold accent hairline
+	var top_bar := ColorRect.new()
+	top_bar.custom_minimum_size = Vector2(0, 2)
+	top_bar.color = COLOR_GOLD
+	top_bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	vbox.add_child(top_bar)
+
+	# Header ONLY: Title + Coins pill + Close
 	var hdr := HBoxContainer.new()
-	hdr.add_theme_constant_override("separation", 14)
+	hdr.add_theme_constant_override("separation", 12)
+	hdr.alignment = BoxContainer.ALIGNMENT_CENTER
 	vbox.add_child(hdr)
 
-	var title_box := VBoxContainer.new()
-	title_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	title_box.add_theme_constant_override("separation", 1)
-	hdr.add_child(title_box)
-
 	_title_label = Label.new()
-	_title_label.text = "★ WORKSHOP UPGRADES"
-	_title_label.add_theme_font_size_override("font_size", 22)
+	_title_label.text = "UPGRADES"
+	_title_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_title_label.add_theme_font_size_override("font_size", 20)
 	_title_label.add_theme_color_override("font_color", COLOR_GOLD)
-	title_box.add_child(_title_label)
-
-	_subtitle_label = Label.new()
-	_subtitle_label.text = "Track goals, ship requested numbers to your Delivery Box, and unlock new workshop gizmos."
-	_subtitle_label.add_theme_font_size_override("font_size", 11)
-	_subtitle_label.add_theme_color_override("font_color", COLOR_MUTED)
-	title_box.add_child(_subtitle_label)
-
-	var legend_row := HBoxContainer.new()
-	legend_row.add_theme_constant_override("separation", 10)
-	hdr.add_child(legend_row)
-	_legend_done_label = _add_legend_chip(legend_row, "● Unlocked", COLOR_EMERALD)
-	_legend_active_label = _add_legend_chip(legend_row, "● Tracking", COLOR_CYAN)
-	_add_legend_chip(legend_row, "● Available", COLOR_HIGHLIGHT)
-	_add_legend_chip(legend_row, "● Locked", COLOR_MUTED)
+	hdr.add_child(_title_label)
 
 	var proof_pill := PanelContainer.new()
-	proof_pill.add_theme_stylebox_override("panel", _make_style(COLOR_FLOOR, Color(0.957, 0.725, 0.259, 0.55), 8, 1, 7))
+	var pill_sb := _make_style(COLOR_RECESSED, Color(0.957, 0.725, 0.259, 0.55), 6, 1, 6)
+	pill_sb.content_margin_left = 10
+	pill_sb.content_margin_right = 10
+	proof_pill.add_theme_stylebox_override("panel", pill_sb)
 	hdr.add_child(proof_pill)
 
+	var pill_row := HBoxContainer.new()
+	pill_row.add_theme_constant_override("separation", 6)
+	pill_row.alignment = BoxContainer.ALIGNMENT_CENTER
+	proof_pill.add_child(pill_row)
+
+	pill_row.add_child(UiIconScript.make("coin", COLOR_GOLD, 15.0))
+
 	_credits_label = Label.new()
-	_credits_label.text = "◉ 100.0 Coins"
-	_credits_label.add_theme_font_size_override("font_size", 16)
+	_credits_label.text = "100.0 Coins"
+	_credits_label.add_theme_font_size_override("font_size", 15)
 	_credits_label.add_theme_color_override("font_color", COLOR_GOLD)
-	proof_pill.add_child(_credits_label)
+	pill_row.add_child(_credits_label)
 
 	var close_btn := Button.new()
-	close_btn.text = "Close [Esc]"
-	close_btn.custom_minimum_size = Vector2(106, 36)
+	close_btn.text = "Close"
+	close_btn.tooltip_text = "Close (Esc)"
+	close_btn.custom_minimum_size = Vector2(88, 34)
+	close_btn.add_theme_font_size_override("font_size", 12)
 	close_btn.focus_mode = Control.FOCUS_NONE
 	_style_btn(close_btn, false, COLOR_CYAN)
 	close_btn.pressed.connect(close_modal)
 	hdr.add_child(close_btn)
 
-	vbox.add_child(HSeparator.new())
+	var divider := ColorRect.new()
+	divider.custom_minimum_size = Vector2(0, 1)
+	divider.color = COLOR_BORDER_SUBTLE
+	divider.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	vbox.add_child(divider)
 
 	# Scrollable DAG viewport
 	var scroll := ScrollContainer.new()
@@ -292,21 +298,13 @@ func _build_shell() -> void:
 	_graph_root.add_child(_cards_layer)
 
 
-func _add_legend_chip(parent: HBoxContainer, label_text: String, col: Color) -> Label:
-	var lbl := Label.new()
-	lbl.text = label_text
-	lbl.add_theme_font_size_override("font_size", 11)
-	lbl.add_theme_color_override("font_color", col)
-	parent.add_child(lbl)
-	return lbl
-
-
 func rebuild() -> void:
 	if research_manager == null or not is_instance_valid(_cards_layer):
 		return
 	var nerdy := _is_nerdy_mode()
 	_update_header_copy(nerdy)
 	_update_header_credits()
+	_last_ready_sig = _compute_ready_signature()
 
 	for child in _cards_layer.get_children():
 		child.queue_free()
@@ -344,7 +342,7 @@ func rebuild() -> void:
 		var dst_pos: Vector2 = pos_by_id[node.id]
 		var dst_pt := Vector2(dst_pos.x, dst_pos.y + CARD_SIZE.y * 0.5)
 		var dst_unlocked := research_manager.is_tech_unlocked(node.id)
-		var dst_active := research_manager.active_tech_id == node.id
+		var dst_ready := (not dst_unlocked) and research_manager.can_complete_tech(node.id, economy_manager)
 
 		for prereq in node.prerequisites:
 			if not pos_by_id.has(prereq):
@@ -360,9 +358,9 @@ func rebuild() -> void:
 				col = COLOR_EMERALD
 				width = 2.8
 				glow = true
-			elif dst_active and src_unlocked:
-				col = COLOR_CYAN
-				width = 2.8
+			elif dst_ready and src_unlocked:
+				col = COLOR_EMERALD
+				width = 2.6
 				glow = true
 			elif src_unlocked:
 				col = COLOR_HIGHLIGHT
@@ -382,7 +380,6 @@ func rebuild() -> void:
 
 func _create_tech_card(node: TechNode, nerdy: bool = false) -> PanelContainer:
 	var unlocked := research_manager.is_tech_unlocked(node.id)
-	var is_active := research_manager.active_tech_id == node.id
 	var available := research_manager.can_start_tech(node.id)
 	var can_complete := research_manager.can_complete_tech(node.id, economy_manager)
 
@@ -393,9 +390,9 @@ func _create_tech_card(node: TechNode, nerdy: bool = false) -> PanelContainer:
 		border = COLOR_EMERALD
 		bg = Color(0.065, 0.165, 0.145, 0.96)
 		top_w = 3
-	elif is_active:
-		border = COLOR_CYAN
-		bg = Color(0.065, 0.145, 0.220, 0.98)
+	elif available and can_complete:
+		border = COLOR_EMERALD
+		bg = Color(0.060, 0.170, 0.155, 0.98)
 		top_w = 3
 	elif available:
 		border = COLOR_HIGHLIGHT
@@ -405,7 +402,7 @@ func _create_tech_card(node: TechNode, nerdy: bool = false) -> PanelContainer:
 	var card := PanelContainer.new()
 	card.custom_minimum_size = CARD_SIZE
 	card.mouse_filter = Control.MOUSE_FILTER_STOP
-	var card_sb := _make_style(bg, border, 10, 2 if (unlocked or is_active) else 1, 9)
+	var card_sb := _make_style(bg, border, 10, 2 if (unlocked or (available and can_complete)) else 1, 9)
 	card_sb.border_width_top = top_w
 	card.add_theme_stylebox_override("panel", card_sb)
 	card.tooltip_text = node.description
@@ -487,62 +484,38 @@ func _create_tech_card(node: TechNode, nerdy: bool = false) -> PanelContainer:
 	# Action row
 	var act_row := HBoxContainer.new()
 	act_row.add_theme_constant_override("separation", 6)
+	act_row.alignment = BoxContainer.ALIGNMENT_CENTER
 	vbox.add_child(act_row)
 
-	var coin_sym := "◈" if nerdy else "◉"
+	var unit := "Proofs" if nerdy else "Coins"
 
 	if unlocked:
+		act_row.add_child(UiIconScript.make("check", COLOR_EMERALD, 13.0))
 		var done_lbl := Label.new()
-		done_lbl.text = "✓ PROVED" if nerdy else "✓ UNLOCKED"
+		done_lbl.text = "Proved" if nerdy else "Unlocked"
 		done_lbl.add_theme_font_size_override("font_size", 11)
 		done_lbl.add_theme_color_override("font_color", COLOR_EMERALD)
-		done_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-		done_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		act_row.add_child(done_lbl)
 	elif available:
-		var reqs_met := research_manager.are_number_requirements_met(node.id)
-		if not reqs_met:
-			var track_btn := Button.new()
-			if nerdy:
-				track_btn.text = "★ Studying" if is_active else "Study Theorem"
-			else:
-				track_btn.text = "★ Tracking" if is_active else "Track Goal"
-			track_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-			track_btn.add_theme_font_size_override("font_size", 11)
-			track_btn.focus_mode = Control.FOCUS_NONE
-			_style_btn(track_btn, is_active, COLOR_CYAN)
-			track_btn.pressed.connect(func():
-				research_manager.set_active_tech(node.id)
+		var unlock_btn := Button.new()
+		var verb := "Prove" if nerdy else "Unlock"
+		unlock_btn.text = "%s · %.0f %s" % [verb, node.credit_cost, unit] if node.credit_cost > 0.0 else ("%s · Free" % verb)
+		unlock_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		unlock_btn.disabled = not can_complete
+		unlock_btn.add_theme_font_size_override("font_size", 11)
+		unlock_btn.focus_mode = Control.FOCUS_NONE
+		_style_btn(unlock_btn, can_complete, COLOR_EMERALD if can_complete else COLOR_SLATE)
+		unlock_btn.pressed.connect(func():
+			if research_manager.try_complete_tech(node.id, economy_manager):
 				rebuild()
-			)
-			act_row.add_child(track_btn)
-
-			var cost_tag := Label.new()
-			cost_tag.text = "%s %.0f" % [coin_sym, node.credit_cost]
-			cost_tag.add_theme_font_size_override("font_size", 11)
-			cost_tag.add_theme_color_override("font_color", COLOR_GOLD)
-			act_row.add_child(cost_tag)
-		else:
-			var unlock_btn := Button.new()
-			var verb := "Prove" if nerdy else "Unlock"
-			unlock_btn.text = "%s (%s %.0f)" % [verb, coin_sym, node.credit_cost] if node.credit_cost > 0.0 else ("%s (Free)" % verb)
-			unlock_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-			unlock_btn.disabled = not can_complete
-			unlock_btn.add_theme_font_size_override("font_size", 11)
-			unlock_btn.focus_mode = Control.FOCUS_NONE
-			_style_btn(unlock_btn, can_complete, COLOR_EMERALD)
-			unlock_btn.pressed.connect(func():
-				if research_manager.try_complete_tech(node.id, economy_manager):
-					rebuild()
-			)
-			act_row.add_child(unlock_btn)
+		)
+		act_row.add_child(unlock_btn)
 	else:
+		act_row.add_child(UiIconScript.make("lock", COLOR_MUTED, 11.0))
 		var lock_lbl := Label.new()
-		lock_lbl.text = "Locked  ·  %s %.0f" % [coin_sym, node.credit_cost]
+		lock_lbl.text = "Locked"
 		lock_lbl.add_theme_font_size_override("font_size", 11)
 		lock_lbl.add_theme_color_override("font_color", COLOR_MUTED)
-		lock_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-		lock_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		act_row.add_child(lock_lbl)
 
 	return card
@@ -600,7 +573,7 @@ func _summarize_unlocks(node: TechNode, nerdy: bool = false) -> String:
 			"wire_speed_mult":
 				parts.append(("Conduit ×%.2f" if nerdy else "Belts ×%.2f") % float(node.global_modifiers[k]))
 			"compute_bonus":
-				parts.append(("+%.0f Φ" if nerdy else "+%.0f ⚡ Power") % float(node.global_modifiers[k]))
+				parts.append(("+%.0f Flux" if nerdy else "+%.0f Power") % float(node.global_modifiers[k]))
 			"market_price_mult":
 				parts.append(("Proofs ×%.2f" if nerdy else "Coins ×%.2f") % float(node.global_modifiers[k]))
 			"standing_orders":
@@ -615,33 +588,31 @@ func _summarize_unlocks(node: TechNode, nerdy: bool = false) -> String:
 
 func _update_header_copy(nerdy: bool) -> void:
 	if is_instance_valid(_title_label):
-		_title_label.text = "THE CODEX OF THEOREMS" if nerdy else "★ WORKSHOP UPGRADES"
-	if is_instance_valid(_subtitle_label):
-		_subtitle_label.text = "Study theorems, deliver required proofs to the Origin Nexus, and advance your Analytical Factory." if nerdy else "Track goals, ship requested numbers to your Delivery Hub, and unlock new workshop gizmos."
-	if is_instance_valid(_legend_done_label):
-		_legend_done_label.text = "● Proved" if nerdy else "● Unlocked"
-	if is_instance_valid(_legend_active_label):
-		_legend_active_label.text = "● Studying" if nerdy else "● Tracking"
+		_title_label.text = "THE CODEX" if nerdy else "UPGRADES"
+
+
+func _compute_ready_signature() -> String:
+	if research_manager == null:
+		return ""
+	var parts := PackedStringArray()
+	for node in research_manager.get_all_techs():
+		if node != null and research_manager.can_complete_tech(node.id, economy_manager):
+			parts.append(String(node.id))
+	return ",".join(parts)
 
 
 func _update_header_credits() -> void:
 	if economy_manager == null or not is_instance_valid(_credits_label):
 		return
 	var nerdy := _is_nerdy_mode()
-	var sym := "◈" if nerdy else "◉"
 	var unit := "Proofs" if nerdy else "Coins"
 	if economy_manager.sandbox_free_mode:
-		_credits_label.text = "%s ∞ %s" % [sym, unit]
+		_credits_label.text = "Unlimited %s" % unit
 	else:
-		_credits_label.text = "%s %.1f %s" % [sym, economy_manager.credits, unit]
+		_credits_label.text = "%.1f %s" % [economy_manager.credits, unit]
 
 
 func _on_nerdy_mode_changed(_enabled: bool) -> void:
-	if visible:
-		rebuild()
-
-
-func _on_active_changed(_tech_id: StringName) -> void:
 	if visible:
 		rebuild()
 
@@ -654,6 +625,9 @@ func _on_tech_event(_tech_id: StringName) -> void:
 func _on_credits_event(_credits: float, _delta: float) -> void:
 	if visible:
 		_update_header_credits()
+		var sig := _compute_ready_signature()
+		if sig != _last_ready_sig:
+			rebuild()
 
 
 func _make_style(bg: Color, border: Color, radius: int, bw: int, pad: int) -> StyleBoxFlat:
@@ -668,16 +642,17 @@ func _make_style(bg: Color, border: Color, radius: int, bw: int, pad: int) -> St
 
 func _style_btn(btn: Button, active: bool = false, accent: Color = COLOR_CYAN) -> void:
 	var active_bg := Color(
-		lerpf(COLOR_CARD.r, accent.r, 0.24),
-		lerpf(COLOR_CARD.g, accent.g, 0.24),
-		lerpf(COLOR_CARD.b, accent.b, 0.24),
+		lerpf(COLOR_CARD.r, accent.r, 0.22),
+		lerpf(COLOR_CARD.g, accent.g, 0.22),
+		lerpf(COLOR_CARD.b, accent.b, 0.22),
 		0.98
 	)
 	var bg := active_bg if active else COLOR_CARD
-	var border := accent if active else COLOR_HIGHLIGHT
-	btn.add_theme_stylebox_override("normal", _make_style(bg, border, 7, 2 if active else 1, 6))
-	btn.add_theme_stylebox_override("hover", _make_style(bg.lightened(0.08), accent, 7, 2, 6))
-	btn.add_theme_stylebox_override("pressed", _make_style(bg.darkened(0.15), accent, 7, 2, 6))
+	var hover_bg := active_bg.lightened(0.08) if active else COLOR_CARD_HOVER
+	var border := accent if active else COLOR_BORDER
+	btn.add_theme_stylebox_override("normal", _make_style(bg, border, 7, 1, 6))
+	btn.add_theme_stylebox_override("hover", _make_style(hover_bg, accent, 7, 1, 6))
+	btn.add_theme_stylebox_override("pressed", _make_style(bg.darkened(0.15), accent, 7, 1, 6))
 	btn.add_theme_stylebox_override("disabled", _make_style(COLOR_CARD_LOCKED, COLOR_DIM, 7, 1, 6))
 	btn.add_theme_color_override("font_color", COLOR_TEXT)
 	btn.add_theme_color_override("font_disabled_color", COLOR_MUTED)

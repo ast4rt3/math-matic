@@ -84,10 +84,10 @@ static func build_default_catalog() -> Array[BuildingDefinition]:
 		{}, "", "Origin Nexus"
 	))
 
-	# 2. Number Tap
+	# 2. Miner
 	catalog.append(_make_def(
-		&"mine_1", "Number Tap", "Sources",
-		"Pours out an endless stream of any starter number you dial in.",
+		&"mine_1", "Miner", "Sources",
+		"Mines a steady stream of a chosen starting number.",
 		Vector2i(2, 2), true, [
 			PortDef.make(&"out", OUT, Vector2i(1, 0), Vector2i.RIGHT, "", 4),
 		], 10.0, 1.0, 10, &"", &"source",

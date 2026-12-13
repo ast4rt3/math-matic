@@ -61,10 +61,13 @@ func _build_ui() -> void:
 	name = "WireTooltip"
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	z_index = 50
-	custom_minimum_size = Vector2(228, 0)
+	custom_minimum_size = Vector2(224, 0)
 
-	_panel_style = _make_style(COLOR_BG, COLOR_T1, 9, 1, 9)
+	_panel_style = _make_style(COLOR_BG, COLOR_T1, 10, 1, 8)
 	_panel_style.border_width_top = 2
+	_panel_style.shadow_color = Color(0.0, 0.0, 0.0, 0.45)
+	_panel_style.shadow_size = 14
+	_panel_style.shadow_offset = Vector2(0, 4)
 	add_theme_stylebox_override("panel", _panel_style)
 
 	var vbox := VBoxContainer.new()
@@ -239,14 +242,14 @@ func update_inspection(info: Dictionary, screen_pos: Vector2) -> void:
 			var val_col := _value_color(mv)
 			var val_str := mv.canonical_key()
 			if mv.is_error():
-				val_str = "∅ ERR" if nerdy else "✨ Fizzle Scrap"
+				val_str = "ERR" if nerdy else "SCRAP"
 			elif mv.is_rational():
-				val_str = "%s = %.4f" % [val_str, mv.to_float()]
+				val_str = "%s = %s" % [val_str, _format_decimal(mv.to_float())]
 			elif mv.is_int() and mv.is_prime():
-				val_str += " ★ℙ" if nerdy else " ★ Unbreakable"
+				val_str += "  PRIME"
 
 			var lane := str(entry.get("lane", ""))
-			var lane_prefix := ("[%s] " % lane.to_upper()) if (lane == "x" or lane == "y") else ""
+			var lane_prefix := ("%s · " % lane.to_upper()) if (lane == "x" or lane == "y") else ""
 			var full_val_str := "%s%s" % [lane_prefix, val_str]
 			var meta_str := ("%s · c=%d" % [_kind_name(mv.kind, true), mv.complexity]) if nerdy else ("%s · Steps: %d" % [_kind_name(mv.kind, false), mv.complexity])
 
@@ -306,11 +309,23 @@ func _position_near(screen_pos: Vector2) -> void:
 	var offset := Vector2(18.0, 18.0)
 	var target := screen_pos + offset
 	var sz := size
-	if target.x + sz.x > vp_size.x - 10.0:
+	if target.x + sz.x > vp_size.x - 12.0:
 		target.x = screen_pos.x - sz.x - 14.0
-	if target.y + sz.y > vp_size.y - 10.0:
+	if target.y + sz.y > vp_size.y - 12.0:
 		target.y = screen_pos.y - sz.y - 14.0
-	position = Vector2(maxf(8.0, target.x), maxf(8.0, target.y))
+	position = Vector2(
+		clampf(target.x, 12.0, maxf(12.0, vp_size.x - sz.x - 12.0)),
+		clampf(target.y, 12.0, maxf(12.0, vp_size.y - sz.y - 12.0))
+	)
+
+
+func _format_decimal(v: float) -> String:
+	var s := "%.4f" % v
+	while s.ends_with("0"):
+		s = s.substr(0, s.length() - 1)
+	if s.ends_with("."):
+		s = s.substr(0, s.length() - 1)
+	return s
 
 
 func _value_color(mv: MathValue) -> Color:
@@ -339,7 +354,7 @@ func _kind_name(k: int, nerdy: bool = false) -> String:
 		MathValue.Kind.FLOAT:
 			return "ℝ" if nerdy else "Decimal"
 		MathValue.Kind.ERROR:
-			return "∅" if nerdy else "Scrap"
+			return "ERR" if nerdy else "Scrap"
 		_:
 			return "VAL"
 

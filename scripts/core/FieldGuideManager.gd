@@ -24,7 +24,7 @@ const STICKER_DEFS: Array[Dictionary] = [
 		"math_name": "Multiplication (×)",
 		"stage": 1,
 		"blurb": "Multiplying is super-speed adding! Bundling 4 groups of 3 beats counting one by one.",
-		"icon": "×",
+		"icon": "x",
 		"target_count": 12,
 	},
 	{
@@ -34,7 +34,7 @@ const STICKER_DEFS: Array[Dictionary] = [
 		"math_name": "Negative Integers (ℤ)",
 		"stage": 1,
 		"blurb": "Numbers don't stop at 0! Flipping signs mirrors the number line like cozy basement floors.",
-		"icon": "±",
+		"icon": "-1",
 		"target_count": 10,
 	},
 	{
@@ -44,7 +44,7 @@ const STICKER_DEFS: Array[Dictionary] = [
 		"math_name": "Rational Numbers (ℚ)",
 		"stage": 2,
 		"blurb": "Instead of rounding away leftovers, exact slices keep every piece — 3 divided by 4 stays 3/4!",
-		"icon": "÷",
+		"icon": "1/2",
 		"target_count": 10,
 	},
 	{
@@ -64,7 +64,7 @@ const STICKER_DEFS: Array[Dictionary] = [
 		"math_name": "Undefined & Imaginary Numbers (i)",
 		"stage": 2,
 		"blurb": "Oops! Dividing by 0 breaks math, and un-squaring a minus needs a whole new dimension later!",
-		"icon": "✨",
+		"icon": "?",
 		"target_count": 1,
 	},
 	{
@@ -74,7 +74,7 @@ const STICKER_DEFS: Array[Dictionary] = [
 		"math_name": "Prime Numbers (ℙ)",
 		"stage": 3,
 		"blurb": "Some numbers can't be split into equal smaller piles! Every whole number is built out of these gems.",
-		"icon": "★",
+		"icon": "P",
 		"target_count": 10,
 	},
 	{
@@ -84,7 +84,7 @@ const STICKER_DEFS: Array[Dictionary] = [
 		"math_name": "Fibonacci Sequence (Fₙ)",
 		"stage": 3,
 		"blurb": "Adding the last two steps makes 1, 1, 2, 3, 5, 8… — the exact spiral pattern in sunflowers and shells!",
-		"icon": "🌀",
+		"icon": "Fib",
 		"target_count": 10,
 	},
 	{
@@ -94,7 +94,7 @@ const STICKER_DEFS: Array[Dictionary] = [
 		"math_name": "Algebraic Functions (f(x))",
 		"stage": 3,
 		"blurb": "Packing a whole machine chain into one Recipe Box is what formulas really are — tidy shorthand for a rule!",
-		"icon": "[R]",
+		"icon": "f(x)",
 		"target_count": 1,
 	},
 	{
@@ -104,7 +104,7 @@ const STICKER_DEFS: Array[Dictionary] = [
 		"math_name": "Derivatives (Calculus!)",
 		"stage": 5,
 		"blurb": "Watching how fast a stream climbs or drops from beat to beat is literally calculus — the math of motion!",
-		"icon": "↗",
+		"icon": "d/dt",
 		"target_count": 10,
 	},
 	{
@@ -114,7 +114,7 @@ const STICKER_DEFS: Array[Dictionary] = [
 		"math_name": "Integrals (Calculus!)",
 		"stage": 5,
 		"blurb": "Piling up every passing number into a tank is the exact opposite of a Speed Sensor — they undo each other!",
-		"icon": "∑",
+		"icon": "Sum",
 		"target_count": 10,
 	},
 	{
@@ -124,7 +124,7 @@ const STICKER_DEFS: Array[Dictionary] = [
 		"math_name": "Linear Algebra (2×2 Matrices)",
 		"stage": 6,
 		"blurb": "Those 4 mix knobs spin, stretch, and swap two belts at once — the exact engine behind 3D games!",
-		"icon": "❖",
+		"icon": "2x2",
 		"target_count": 8,
 	},
 ]
@@ -162,7 +162,7 @@ func record_event(sticker_id: StringName, amount: int = 1) -> bool:
 		if events != null:
 			events.aha_sticker_unlocked.emit(sticker_id, title, math_name, blurb)
 			if events.has_method("post_notification"):
-				events.post_notification("💡 New Sticker: %s — Open Guide [G]!" % title, "success")
+				events.post_notification("New Field Guide entry: %s" % title, "success")
 		return true
 	return false
 

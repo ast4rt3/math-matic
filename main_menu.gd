@@ -34,7 +34,7 @@ var _reset_status_label: Label = null
 
 
 class _MenuCanvas extends Control:
-	const GLYPHS: Array[String] = ["1", "2", "3", "+", "×", "3/4", "42", "★", "7", "12", "÷", "√", "24", "9"]
+	const GLYPHS: Array[String] = ["1", "2", "3", "+", "×", "3/4", "42", "=", "7", "12", "÷", "√", "24", "9"]
 	var _t: float = 0.0
 	var _particles: Array[Dictionary] = []
 
@@ -192,18 +192,14 @@ func _style_card() -> void:
 	sb.bg_color = COLOR_PANEL
 	sb.border_color = COLOR_BORDER
 	sb.set_border_width_all(1)
-	sb.border_width_top = 3
-	sb.set_corner_radius_all(14)
-	sb.content_margin_left = 36
-	sb.content_margin_right = 36
-	sb.content_margin_top = 30
-	sb.content_margin_bottom = 32
-	sb.shadow_color = Color(0.0, 0.0, 0.0, 0.48)
-	sb.shadow_size = 24
-	sb.shadow_offset = Vector2(0, 8)
+	sb.set_corner_radius_all(12)
+	sb.set_content_margin_all(28)
+	sb.shadow_color = Color(0.0, 0.0, 0.0, 0.45)
+	sb.shadow_size = 18
+	sb.shadow_offset = Vector2(0, 6)
 	card_panel.add_theme_stylebox_override("panel", sb)
 
-	# Add a crisp warm gold accent hairline inside the top of the card
+	# Crisp 2px warm gold accent hairline inside the top of the card
 	var vbox := card_panel.get_node_or_null("VBoxContainer")
 	if vbox != null:
 		var accent_bar := ColorRect.new()
@@ -319,18 +315,18 @@ func _refresh_continue_button() -> void:
 		return
 	var meta: Dictionary = sm.get_save_meta(slot)
 	var raw_mode := str(meta.get("mode", "tycoon"))
-	var mode_tag := "Sandbox" if raw_mode == "sandbox" else "Workshop"
 	var cred := float(meta.get("credits", 0.0))
 	var nerdy := bool(sm.get("nerdy_mode")) if sm.get("nerdy_mode") != null else false
-	var coin_sym := "◈" if nerdy else "◉"
+	var unit := "Proofs" if nerdy else "Coins"
+	var label_root := "Resume Sandbox" if raw_mode == "sandbox" else ("Resume Atelier" if nerdy else "Resume Workshop")
 	continue_btn.disabled = false
-	continue_btn.text = "Resume Workshop (%s) · %s %.0f" % [mode_tag, coin_sym, cred]
+	continue_btn.text = "%s · %.0f %s" % [label_root, cred, unit]
 
 
 func _build_settings_modal() -> void:
 	_settings_overlay = ColorRect.new()
 	_settings_overlay.name = "SettingsModal"
-	_settings_overlay.color = Color(0.02, 0.035, 0.065, 0.80)
+	_settings_overlay.color = Color(0.020, 0.031, 0.059, 0.80) # #05080F @ 80%
 	_settings_overlay.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_settings_overlay.visible = false
 	_settings_overlay.mouse_filter = Control.MOUSE_FILTER_STOP
@@ -341,26 +337,31 @@ func _build_settings_modal() -> void:
 	_settings_overlay.add_child(center)
 
 	var panel := PanelContainer.new()
-	panel.custom_minimum_size = Vector2(490, 0)
+	panel.custom_minimum_size = Vector2(468, 0)
 	var sb := StyleBoxFlat.new()
-	sb.bg_color = COLOR_PANEL
-	sb.border_color = COLOR_GOLD
+	sb.bg_color = Color(0.055, 0.086, 0.149, 0.97)
+	sb.border_color = COLOR_BORDER
 	sb.set_border_width_all(1)
-	sb.border_width_top = 3
 	sb.set_corner_radius_all(12)
-	sb.set_content_margin_all(26)
+	sb.set_content_margin_all(24)
 	sb.shadow_color = Color(0.0, 0.0, 0.0, 0.5)
 	sb.shadow_size = 20
 	panel.add_theme_stylebox_override("panel", sb)
 	center.add_child(panel)
 
 	var vbox := VBoxContainer.new()
-	vbox.add_theme_constant_override("separation", 16)
+	vbox.add_theme_constant_override("separation", 14)
 	panel.add_child(vbox)
 
+	var top_bar := ColorRect.new()
+	top_bar.color = COLOR_GOLD
+	top_bar.custom_minimum_size = Vector2(0, 2)
+	top_bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	vbox.add_child(top_bar)
+
 	var header := Label.new()
-	header.text = "WORKSHOP SETTINGS"
-	header.add_theme_font_size_override("font_size", 22)
+	header.text = "SETTINGS"
+	header.add_theme_font_size_override("font_size", 20)
 	header.add_theme_color_override("font_color", COLOR_GOLD)
 	vbox.add_child(header)
 
@@ -408,7 +409,8 @@ func _build_settings_modal() -> void:
 
 	var close_btn := Button.new()
 	close_btn.text = "Close"
-	close_btn.custom_minimum_size = Vector2(130, 40)
+	close_btn.tooltip_text = "Close (Esc)"
+	close_btn.custom_minimum_size = Vector2(120, 38)
 	_apply_btn_style(close_btn, COLOR_CARD, COLOR_CARD_HOVER, COLOR_CERULEAN)
 	close_btn.pressed.connect(_close_settings_modal)
 	vbox.add_child(close_btn)

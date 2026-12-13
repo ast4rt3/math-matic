@@ -5,6 +5,7 @@ extends Node
 const SCHEMA_VERSION: int = 1
 const SAVES_DIR: String = "user://saves"
 const SETTINGS_PATH: String = "user://settings.json"
+const BLUEPRINTS_PATH: String = "user://blueprints.json"
 const SLOT_AUTOSAVE: String = "autosave"
 const SLOT_MANUAL: String = "slot_1"
 
@@ -13,6 +14,7 @@ var pending_load_slot: String = ""
 var defense_mode_enabled: bool = false
 var autosave_enabled: bool = true
 var nerdy_mode: bool = false
+var _blueprint_id_seq: int = 0
 
 
 func _ready() -> void:
@@ -222,6 +224,117 @@ func _load_settings() -> void:
 		defense_mode_enabled = bool(parsed.get("defense_mode_enabled", false))
 		autosave_enabled = bool(parsed.get("autosave_enabled", true))
 		nerdy_mode = bool(parsed.get("nerdy_mode", false))
+
+
+func load_blueprints() -> Array[Dictionary]:
+	var result: Array[Dictionary] = []
+	if not FileAccess.file_exists(BLUEPRINTS_PATH):
+		return result
+	var file := FileAccess.open(BLUEPRINTS_PATH, FileAccess.READ)
+	if file == null:
+		return result
+	var raw := file.get_as_text()
+	file.close()
+	if raw.strip_edges().is_empty():
+		return result
+	var parsed: Variant = JSON.parse_string(raw)
+	if not (parsed is Dictionary):
+		push_warning("SaveManager: corrupt JSON in %s" % BLUEPRINTS_PATH)
+		return result
+	var data: Dictionary = parsed
+	var ver := int(data.get("schema_version", 0))
+	if ver <= 0 or ver > SCHEMA_VERSION:
+		push_warning("SaveManager: unsupported blueprint schema_version %d in %s" % [ver, BLUEPRINTS_PATH])
+		return result
+	var raw_list: Variant = data.get("blueprints", [])
+	if raw_list is Array:
+		for item in raw_list:
+			if item is Dictionary:
+				result.append((item as Dictionary).duplicate(true))
+	return result
+
+
+func _write_blueprints(blueprints: Array[Dictionary]) -> bool:
+	return _atomic_write_json(BLUEPRINTS_PATH, {
+		"schema_version": SCHEMA_VERSION,
+		"blueprints": blueprints,
+	})
+
+
+func save_blueprint(bp_name: String, bp_data: Dictionary) -> Dictionary:
+	var clean_name := bp_name.strip_edges()
+	if clean_name.is_empty():
+		clean_name = "Untitled Blueprint"
+
+	var existing := load_blueprints()
+	var used_ids: Dictionary = {}
+	for bp in existing:
+		used_ids[str(bp.get("id", ""))] = true
+
+	var bp_id := ""
+	while bp_id.is_empty() or used_ids.has(bp_id):
+		_blueprint_id_seq += 1
+		bp_id = "bp_%d_%d_%d" % [int(Time.get_unix_time_from_system()), Time.get_ticks_usec(), _blueprint_id_seq]
+
+	var raw_buildings: Variant = bp_data.get("buildings", [])
+	var buildings_arr: Array = (raw_buildings as Array).duplicate(true) if raw_buildings is Array else []
+	var raw_wires: Variant = bp_data.get("wires", [])
+	var wires_arr: Array = (raw_wires as Array).duplicate(true) if raw_wires is Array else []
+
+	var size_arr: Array = [1, 1]
+	var raw_size: Variant = bp_data.get("size", [1, 1])
+	if raw_size is Array and (raw_size as Array).size() >= 2:
+		size_arr = [maxi(1, int(raw_size[0])), maxi(1, int(raw_size[1]))]
+	elif raw_size is Vector2i:
+		size_arr = [maxi(1, (raw_size as Vector2i).x), maxi(1, (raw_size as Vector2i).y)]
+
+	var entry: Dictionary = {
+		"id": bp_id,
+		"name": clean_name,
+		"created_at": Time.get_datetime_string_from_system(false, true),
+		"size": size_arr,
+		"building_count": buildings_arr.size(),
+		"wire_count": wires_arr.size(),
+		"buildings": buildings_arr,
+		"wires": wires_arr,
+	}
+
+	existing.append(entry)
+	if not _write_blueprints(existing):
+		return {}
+	return entry.duplicate(true)
+
+
+func delete_blueprint(bp_id: String) -> bool:
+	if bp_id.is_empty():
+		return false
+	var existing := load_blueprints()
+	var kept: Array[Dictionary] = []
+	var found := false
+	for bp in existing:
+		if str(bp.get("id", "")) == bp_id:
+			found = true
+		else:
+			kept.append(bp)
+	if not found:
+		return false
+	return _write_blueprints(kept)
+
+
+func rename_blueprint(bp_id: String, new_name: String) -> bool:
+	var clean_name := new_name.strip_edges()
+	if bp_id.is_empty() or clean_name.is_empty():
+		return false
+	var existing := load_blueprints()
+	var found := false
+	for i in range(existing.size()):
+		if str(existing[i].get("id", "")) == bp_id:
+			existing[i]["name"] = clean_name
+			found = true
+			break
+	if not found:
+		return false
+	return _write_blueprints(existing)
 
 
 func _get_events() -> Node:

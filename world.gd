@@ -20,6 +20,8 @@ enum ToolState {
 	PLACING_BUILDING,
 	DRAWING_WIRE,
 	DELETING,
+	SELECTING,
+	PASTING_BLUEPRINT,
 }
 
 @onready var ground_layer: TileMapLayer = $GroundLayer
@@ -37,11 +39,13 @@ var hud: TycoonHUD
 var inspector: BuildingInspector
 var tech_modal: TechTreeModal
 var field_guide_modal: FieldGuideModal
+var blueprint_modal: BlueprintModal
 var wire_tooltip: WireTooltip
 var _overlay_layer: CanvasLayer
 var _modal_layer: CanvasLayer
 var _drafting_floor: _DraftingFloor
 var _floating_popups: _FloatingPopups
+var _selection_overlay: _SelectionOverlay
 var _ghost_overlay: _PlacementGhost
 var _enemy_dummy: Node2D = null
 
@@ -56,14 +60,37 @@ var placing_blueprint_config: Dictionary = {}
 
 var active_wire_kind: String = "wire" # "wire" | "crossing" | "junction"
 var active_wire_tier: int = 1
+var _preferred_wire_tier: int = 0 # 0 = auto highest unlocked basic belt tier
 var wire_dir_index: int = 0
 var _is_dragging_wire: bool = false
 var _is_dragging_delete: bool = false
+var _quick_wire_active: bool = false
+var _quick_wire_prev_kind: String = "wire"
+var _quick_delete_active: bool = false
+var _quick_delete_warned_core: bool = false
+var _last_quick_delete_tile: Vector2i = INVALID_TILE
 
-# Selection / hover / blueprint
+# Selection / hover / multi-selection / blueprint
+const CLICK_DRAG_THRESHOLD_PX: float = 6.0
 var selected_building: BuildingBase = null
 var hovered_building: BuildingBase = null
 var copied_blueprint: Dictionary = {}
+var _clipboard_blueprint: Dictionary = {}
+var _clipboard_bp_rev: int = 0
+
+var _m1_drag_pending: bool = false
+var _m1_drag_exceeded_threshold: bool = false
+var _m1_press_screen_pos: Vector2 = Vector2.ZERO
+var _m1_press_world_pos: Vector2 = Vector2.ZERO
+var _m1_pressed_building: BuildingBase = null
+var _is_dragging_select: bool = false
+var _select_drag_start_tile: Vector2i = Vector2i.ZERO
+var _select_drag_current_tile: Vector2i = Vector2i.ZERO
+var _selected_building_ids: Array[int] = []
+var _selected_wire_tiles: Array[Vector2i] = []
+
+var _loaded_unseen_unlocks: Array = []
+var _has_loaded_unseen_unlocks: bool = false
 
 # Camera & autosave
 var target_zoom: Vector2 = Vector2.ONE
@@ -76,11 +103,13 @@ const WIRE_INSPECT_INTERVAL_SEC: float = 0.12
 const INVALID_TILE := Vector2i(2147483647, 2147483647)
 var _last_wire_inspect_tile: Vector2i = INVALID_TILE
 var _wire_inspect_timer: float = 0.0
-var _ghost_last_mode: int = 0 # 0=hidden, 1=placing, 2=deleting
+var _ghost_last_mode: int = 0 # 0=hidden, 1=placing, 2=deleting, 3=blueprint
 var _ghost_last_def: BuildingDefinition = null
 var _ghost_last_tile: Vector2i = INVALID_TILE
 var _ghost_last_rot: int = -1
 var _ghost_last_valid: bool = false
+var _ghost_last_bp_rev: int = -1
+var _ghost_last_bp_reason: String = ""
 
 
 class _DraftingFloor extends Node2D:
@@ -339,6 +368,99 @@ class _FloatingPopups extends Node2D:
 			draw_string(font, text_pos, text, HORIZONTAL_ALIGNMENT_LEFT, -1, fsz, Color(col.r, col.g, col.b, alpha))
 
 
+class _SelectionOverlay extends Node2D:
+	const COLOR_MARQUEE_FILL := Color(0.298, 0.788, 0.941, 0.15)
+	const COLOR_MARQUEE_BORDER := Color(0.298, 0.788, 0.941, 0.94)
+	const COLOR_MARQUEE_BRACKET := Color(0.86, 0.97, 1.0, 0.96)
+	const COLOR_SEL_FILL := Color(0.298, 0.788, 0.941, 0.14)
+	const COLOR_SEL_BORDER := Color(0.298, 0.788, 0.941, 0.95)
+	const COLOR_WIRE_FILL := Color(0.298, 0.788, 0.941, 0.20)
+	const COLOR_WIRE_BORDER := Color(0.298, 0.788, 0.941, 0.85)
+
+	var is_dragging: bool = false
+	var drag_min_tile: Vector2i = Vector2i.ZERO
+	var drag_max_tile: Vector2i = Vector2i.ZERO
+	var building_rects: Array[Rect2] = []
+	var wire_tiles: Array[Vector2i] = []
+
+	func set_drag_tiles(a: Vector2i, b: Vector2i, dragging: bool) -> void:
+		is_dragging = dragging
+		drag_min_tile = Vector2i(mini(a.x, b.x), mini(a.y, b.y))
+		drag_max_tile = Vector2i(maxi(a.x, b.x), maxi(a.y, b.y))
+		queue_redraw()
+
+	func set_selection(b_rects: Array[Rect2], w_tiles: Array[Vector2i]) -> void:
+		building_rects = b_rects
+		wire_tiles = w_tiles
+		queue_redraw()
+
+	func _draw() -> void:
+		# Highlight selected wire tiles (batched border lines)
+		if not wire_tiles.is_empty():
+			var ts := float(TILE_SIZE)
+			var wire_lines := PackedVector2Array()
+			for t in wire_tiles:
+				var p0 := Vector2(t) * ts + Vector2(1.0, 1.0)
+				var sz := Vector2(ts - 2.0, ts - 2.0)
+				draw_rect(Rect2(p0, sz), COLOR_WIRE_FILL, true)
+				var p1 := p0 + Vector2(sz.x, 0.0)
+				var p2 := p0 + sz
+				var p3 := p0 + Vector2(0.0, sz.y)
+				wire_lines.append(p0); wire_lines.append(p1)
+				wire_lines.append(p1); wire_lines.append(p2)
+				wire_lines.append(p2); wire_lines.append(p3)
+				wire_lines.append(p3); wire_lines.append(p0)
+			if wire_lines.size() >= 2:
+				draw_multiline(wire_lines, COLOR_WIRE_BORDER, 1.2)
+
+		# Highlight selected buildings with crisp cyan frames + corner brackets
+		if not building_rects.is_empty():
+			var bracket_lines := PackedVector2Array()
+			for r in building_rects:
+				var frame := r.grow(1.5)
+				draw_rect(r, COLOR_SEL_FILL, true)
+				draw_rect(frame, COLOR_SEL_BORDER, false, 1.7)
+				var arm := minf(6.0, minf(frame.size.x, frame.size.y) * 0.28)
+				bracket_lines.append(frame.position); bracket_lines.append(frame.position + Vector2(arm, 0.0))
+				bracket_lines.append(frame.position); bracket_lines.append(frame.position + Vector2(0.0, arm))
+				bracket_lines.append(Vector2(frame.end.x, frame.position.y)); bracket_lines.append(Vector2(frame.end.x - arm, frame.position.y))
+				bracket_lines.append(Vector2(frame.end.x, frame.position.y)); bracket_lines.append(Vector2(frame.end.x, frame.position.y + arm))
+				bracket_lines.append(Vector2(frame.position.x, frame.end.y)); bracket_lines.append(Vector2(frame.position.x + arm, frame.end.y))
+				bracket_lines.append(Vector2(frame.position.x, frame.end.y)); bracket_lines.append(Vector2(frame.position.x, frame.end.y - arm))
+				bracket_lines.append(frame.end); bracket_lines.append(frame.end - Vector2(arm, 0.0))
+				bracket_lines.append(frame.end); bracket_lines.append(frame.end - Vector2(0.0, arm))
+			if bracket_lines.size() >= 2:
+				draw_multiline(bracket_lines, COLOR_MARQUEE_BRACKET, 2.0)
+
+		# Active marquee drag box
+		if is_dragging:
+			var ts := float(TILE_SIZE)
+			var tiles_span := drag_max_tile - drag_min_tile + Vector2i.ONE
+			var rect := Rect2(Vector2(drag_min_tile) * ts, Vector2(tiles_span) * ts)
+			draw_rect(rect, COLOR_MARQUEE_FILL, true)
+			draw_rect(rect, COLOR_MARQUEE_BORDER, false, 1.6)
+			var arm := minf(8.0, minf(rect.size.x, rect.size.y) * 0.35)
+			var corners := PackedVector2Array([
+				rect.position, rect.position + Vector2(arm, 0.0),
+				rect.position, rect.position + Vector2(0.0, arm),
+				Vector2(rect.end.x, rect.position.y), Vector2(rect.end.x - arm, rect.position.y),
+				Vector2(rect.end.x, rect.position.y), Vector2(rect.end.x, rect.position.y + arm),
+				Vector2(rect.position.x, rect.end.y), Vector2(rect.position.x + arm, rect.end.y),
+				Vector2(rect.position.x, rect.end.y), Vector2(rect.position.x, rect.end.y - arm),
+				rect.end, rect.end - Vector2(arm, 0.0),
+				rect.end, rect.end - Vector2(0.0, arm),
+			])
+			draw_multiline(corners, COLOR_MARQUEE_BRACKET, 2.0)
+			var font := ThemeDB.fallback_font
+			if font != null and (tiles_span.x > 1 or tiles_span.y > 1):
+				var dim_txt := "%d×%d" % [tiles_span.x, tiles_span.y]
+				var sz := font.get_string_size(dim_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 10)
+				var pill := Rect2(rect.end + Vector2(4.0, -sz.y - 2.0), Vector2(sz.x + 8.0, sz.y + 4.0))
+				draw_rect(pill, Color(0.055, 0.086, 0.149, 0.88), true)
+				draw_rect(pill, COLOR_MARQUEE_BORDER, false, 1.0)
+				draw_string(font, pill.position + Vector2(4.0, sz.y), dim_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 10, COLOR_MARQUEE_BRACKET)
+
+
 class _PlacementGhost extends Node2D:
 	const COLOR_PORT_IN := Color(0.180, 0.769, 0.714, 0.96) # Teal #2EC4B6
 	const COLOR_PORT_OUT := Color(0.957, 0.725, 0.259, 0.96) # Gold #F4B942
@@ -349,6 +471,18 @@ class _PlacementGhost extends Node2D:
 	var is_valid: bool = false
 	var delete_tile: Vector2i = Vector2i.ZERO
 	var show_delete_cursor: bool = false
+
+	# Multi-entity blueprint preview data
+	var show_blueprint: bool = false
+	var bp_origin: Vector2i = Vector2i.ZERO
+	var bp_size: Vector2i = Vector2i.ONE
+	var bp_buildings: Array[Dictionary] = []
+	var bp_wires: Array[Dictionary] = []
+	var bp_valid: bool = false
+	var bp_cost: float = 0.0
+	var bp_cost_free: bool = false
+	var bp_nerdy: bool = false
+	var bp_reason: String = ""
 
 	func _draw_dashed_rect(rect: Rect2, col: Color, dash: float = 5.0, gap: float = 3.5, width: float = 1.2) -> void:
 		var corners := [
@@ -391,6 +525,30 @@ class _PlacementGhost extends Node2D:
 		pts.append(pts[0])
 		draw_polyline(pts, border, border_w, true)
 
+	func _draw_building_ports(b_def: BuildingDefinition, b_origin: Vector2i, b_rot: int, font: Font) -> void:
+		for i in range(b_def.ports.size()):
+			var port := b_def.ports[i]
+			var local_t := BuildingBase.rotate_tile(port.local_tile, b_def.footprint, b_rot)
+			var facing := BuildingBase.rotate_dir(port.facing, b_rot)
+			var center := (Vector2(b_origin + local_t) + Vector2(0.5, 0.5)) * float(TILE_SIZE)
+			var edge := center + Vector2(facing) * (float(TILE_SIZE) * 0.48)
+			var dir_v := Vector2(facing)
+			if port.role == PortDef.Role.INPUT:
+				dir_v = -dir_v
+			var perp := Vector2(-dir_v.y, dir_v.x)
+			var pcol := COLOR_PORT_IN if port.role == PortDef.Role.INPUT else COLOR_PORT_OUT
+
+			draw_circle(edge, 4.4, Color(0.055, 0.086, 0.149, 0.90))
+			draw_arc(edge, 4.4, 0.0, TAU, 14, pcol, 1.2, true)
+			var tip := edge + dir_v * 3.8
+			var base := edge - dir_v * 2.6
+			var tri := PackedVector2Array([tip, base + perp * 3.4, base - perp * 3.4])
+			draw_colored_polygon(tri, pcol)
+
+			if font != null and not port.label.is_empty():
+				var lbl_pos := center - Vector2(facing) * 2.0 + Vector2(-3.0, 3.5)
+				draw_string(font, lbl_pos, port.label, HORIZONTAL_ALIGNMENT_LEFT, -1, 9, pcol)
+
 	func _draw() -> void:
 		if show_delete_cursor:
 			var r := Rect2(Vector2(delete_tile) * float(TILE_SIZE), Vector2(TILE_SIZE, TILE_SIZE))
@@ -398,6 +556,96 @@ class _PlacementGhost extends Node2D:
 			_draw_dashed_rect(r.grow(2.0), Color(0.973, 0.443, 0.443, 0.65), 3.0, 2.5, 1.0)
 			draw_line(r.position + Vector2(4, 4), r.end - Vector2(4, 4), Color(0.973, 0.443, 0.443, 0.95), 1.6, true)
 			draw_line(Vector2(r.end.x - 4, r.position.y + 4), Vector2(r.position.x + 4, r.end.y - 4), Color(0.973, 0.443, 0.443, 0.95), 1.6, true)
+			return
+
+		if show_blueprint:
+			var ts := float(TILE_SIZE)
+			var outer_rect := Rect2(Vector2(bp_origin) * ts, Vector2(bp_size) * ts)
+			var fill_ok := Color(0.204, 0.827, 0.600, 0.24)
+			var fill_bad := Color(0.973, 0.443, 0.443, 0.28)
+			var border_ok := Color(0.204, 0.827, 0.600, 0.94)
+			var border_bad := Color(0.973, 0.443, 0.443, 0.95)
+			var wire_col := Color(0.204, 0.827, 0.600, 0.88) if bp_valid else Color(0.973, 0.443, 0.443, 0.88)
+			var wire_fill := Color(0.204, 0.827, 0.600, 0.18) if bp_valid else Color(0.973, 0.443, 0.443, 0.22)
+			var dash_col := Color(0.204, 0.827, 0.600, 0.68) if bp_valid else Color(0.973, 0.443, 0.443, 0.72)
+
+			_draw_dashed_rect(outer_rect.grow(3.0), dash_col, 6.0, 3.5, 1.3)
+			var arm := 7.0
+			var b_col := border_ok if bp_valid else border_bad
+			var brk := PackedVector2Array([
+				outer_rect.position, outer_rect.position + Vector2(arm, 0.0),
+				outer_rect.position, outer_rect.position + Vector2(0.0, arm),
+				Vector2(outer_rect.end.x, outer_rect.position.y), Vector2(outer_rect.end.x - arm, outer_rect.position.y),
+				Vector2(outer_rect.end.x, outer_rect.position.y), Vector2(outer_rect.end.x, outer_rect.position.y + arm),
+				Vector2(outer_rect.position.x, outer_rect.end.y), Vector2(outer_rect.position.x + arm, outer_rect.end.y),
+				Vector2(outer_rect.position.x, outer_rect.end.y), Vector2(outer_rect.position.x, outer_rect.end.y - arm),
+				outer_rect.end, outer_rect.end - Vector2(arm, 0.0),
+				outer_rect.end, outer_rect.end - Vector2(0.0, arm),
+			])
+			draw_multiline(brk, b_col, 2.0)
+
+			# Wire previews
+			var wire_lines := PackedVector2Array()
+			for w in bp_wires:
+				var wt: Vector2i = bp_origin + (w["rel_tile"] as Vector2i)
+				var wr := Rect2(Vector2(wt) * ts + Vector2(1.5, 1.5), Vector2(ts - 3.0, ts - 3.0))
+				draw_rect(wr, wire_fill, true)
+				var wc := (Vector2(wt) + Vector2(0.5, 0.5)) * ts
+				var wtype: String = str(w.get("type", "wire"))
+				if wtype == "crossing":
+					wire_lines.append(wc + Vector2(-5.5, 0.0)); wire_lines.append(wc + Vector2(5.5, 0.0))
+					wire_lines.append(wc + Vector2(0.0, -5.5)); wire_lines.append(wc + Vector2(0.0, 5.5))
+				else:
+					var dirs: Array = w.get("dirs", [])
+					if wtype == "junction":
+						draw_circle(wc, 2.6, wire_col)
+					for d_var in dirs:
+						if d_var is Vector2i:
+							var dv := Vector2(d_var as Vector2i).normalized()
+							var start_p := wc - dv * (4.5 if wtype == "wire" else 0.0)
+							var end_p := wc + dv * 6.0
+							wire_lines.append(start_p); wire_lines.append(end_p)
+							var perp := Vector2(-dv.y, dv.x)
+							var tip := wc + dv * 6.2
+							var base := wc + dv * 2.2
+							draw_colored_polygon(PackedVector2Array([tip, base + perp * 2.5, base - perp * 2.5]), wire_col)
+			if wire_lines.size() >= 2:
+				draw_multiline(wire_lines, wire_col, 2.0)
+
+			# Building previews
+			var font := ThemeDB.fallback_font
+			for b_entry in bp_buildings:
+				var b_def: BuildingDefinition = b_entry.get("def", null) as BuildingDefinition
+				if b_def == null:
+					continue
+				var b_origin: Vector2i = bp_origin + (b_entry["rel_tile"] as Vector2i)
+				var b_rot: int = int(b_entry.get("rot", 0))
+				var b_fp: Vector2i = b_entry["fp"] as Vector2i
+				var brect := Rect2(Vector2(b_origin) * ts, Vector2(b_fp) * ts)
+				_draw_rounded_box(brect.grow(-1.0), 4.0, fill_ok if bp_valid else fill_bad, border_ok if bp_valid else border_bad, 1.8)
+				if font != null:
+					var lbl := b_def.display_name.left(7)
+					var lsz := font.get_string_size(lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 8)
+					var lpos := brect.get_center() + Vector2(-lsz.x * 0.5, lsz.y * 0.32)
+					draw_string(font, lpos, lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 8, Color(0.95, 0.98, 1.0, 0.92))
+				_draw_building_ports(b_def, b_origin, b_rot, font)
+
+			# Compact cost / status badge above top-left corner
+			if font != null:
+				var badge_txt := ""
+				if bp_valid:
+					if bp_cost_free or bp_cost <= 0.0:
+						badge_txt = "Free | Rotate (R)"
+					else:
+						var unit := "Proofs" if bp_nerdy else "Coins"
+						badge_txt = "%.0f %s | Rotate (R)" % [bp_cost, unit]
+				else:
+					badge_txt = bp_reason if not bp_reason.is_empty() else "Cannot place here"
+				var bsz := font.get_string_size(badge_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 10)
+				var pill := Rect2(outer_rect.position + Vector2(0.0, -bsz.y - 10.0), Vector2(bsz.x + 12.0, bsz.y + 6.0))
+				draw_rect(pill, Color(0.055, 0.086, 0.149, 0.92), true)
+				draw_rect(pill, border_ok if bp_valid else border_bad, false, 1.2)
+				draw_string(font, pill.position + Vector2(6.0, bsz.y + 1.0), badge_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 10, border_ok if bp_valid else border_bad)
 			return
 
 		if def == null:
@@ -425,31 +673,7 @@ class _PlacementGhost extends Node2D:
 		draw_line(rect.end, rect.end - Vector2(0, arm), b_col, 2.0)
 
 		# Draw crisp Teal (Input) / Gold (Output) directional port chevrons
-		var font := ThemeDB.fallback_font
-		for i in range(def.ports.size()):
-			var port := def.ports[i]
-			var local_t := BuildingBase.rotate_tile(port.local_tile, def.footprint, rot_steps)
-			var facing := BuildingBase.rotate_dir(port.facing, rot_steps)
-			var center := (Vector2(origin_tile + local_t) + Vector2(0.5, 0.5)) * float(TILE_SIZE)
-			var edge := center + Vector2(facing) * (float(TILE_SIZE) * 0.48)
-			var dir_v := Vector2(facing)
-			if port.role == PortDef.Role.INPUT:
-				dir_v = -dir_v
-			var perp := Vector2(-dir_v.y, dir_v.x)
-			var pcol := COLOR_PORT_IN if port.role == PortDef.Role.INPUT else COLOR_PORT_OUT
-
-			# Socket backing dot
-			draw_circle(edge, 4.4, Color(0.055, 0.086, 0.149, 0.90))
-			draw_arc(edge, 4.4, 0.0, TAU, 14, pcol, 1.2, true)
-			# Crisp directional chevron
-			var tip := edge + dir_v * 3.8
-			var base := edge - dir_v * 2.6
-			var tri := PackedVector2Array([tip, base + perp * 3.4, base - perp * 3.4])
-			draw_colored_polygon(tri, pcol)
-
-			if font != null and not port.label.is_empty():
-				var lbl_pos := center - Vector2(facing) * 2.0 + Vector2(-3.0, 3.5)
-				draw_string(font, lbl_pos, port.label, HORIZONTAL_ALIGNMENT_LEFT, -1, 9, pcol)
+		_draw_building_ports(def, origin_tile, rot_steps, ThemeDB.fallback_font)
 
 
 func _ready() -> void:
@@ -509,6 +733,11 @@ func _init_subsystems() -> void:
 	_floating_popups.name = "FloatingPopups"
 	_floating_popups.z_index = 95
 	add_child(_floating_popups)
+
+	_selection_overlay = _SelectionOverlay.new()
+	_selection_overlay.name = "SelectionOverlay"
+	_selection_overlay.z_index = 25
+	add_child(_selection_overlay)
 
 	_ghost_overlay = _PlacementGhost.new()
 	_ghost_overlay.name = "PlacementGhost"
@@ -578,18 +807,48 @@ func _init_ui() -> void:
 	_modal_layer.add_child(field_guide_modal)
 	field_guide_modal.setup(field_guide)
 
-	# Connect HUD actions
-	hud.building_tool_selected.connect(_on_select_building_tool)
-	hud.wire_tool_selected.connect(_on_select_wire_tool)
-	hud.delete_tool_selected.connect(_on_select_delete_tool)
-	hud.speed_selected.connect(set_game_speed)
-	hud.tech_tree_requested.connect(_toggle_tech_modal)
-	hud.field_guide_requested.connect(_toggle_field_guide_modal)
-	hud.pack_line_requested.connect(pack_selected_chain_into_recipe_box)
-	hud.blueprint_copy_requested.connect(copy_selected_blueprint)
-	hud.blueprint_paste_requested.connect(paste_blueprint)
-	hud.save_requested.connect(func(): save_to_slot("slot_1", false))
-	hud.menu_requested.connect(_return_to_main_menu)
+	blueprint_modal = BlueprintModal.new()
+	_modal_layer.add_child(blueprint_modal)
+	blueprint_modal.blueprint_load_requested.connect(_on_blueprint_load_requested)
+	blueprint_modal.blueprint_save_current_requested.connect(_on_blueprint_save_current_requested)
+
+	# Connect HUD actions (guarded via has_signal so HUD layout updates stay safe)
+	if hud.has_signal("building_tool_selected"):
+		hud.connect("building_tool_selected", _on_select_building_tool)
+	if hud.has_signal("wire_tool_selected"):
+		hud.connect("wire_tool_selected", _on_select_wire_tool)
+	if hud.has_signal("delete_tool_selected"):
+		hud.connect("delete_tool_selected", _on_select_delete_tool)
+	if hud.has_signal("speed_selected"):
+		hud.connect("speed_selected", set_game_speed)
+	if hud.has_signal("tech_tree_requested"):
+		hud.connect("tech_tree_requested", _toggle_tech_modal)
+	if hud.has_signal("field_guide_requested"):
+		hud.connect("field_guide_requested", _toggle_field_guide_modal)
+	if hud.has_signal("pack_line_requested"):
+		hud.connect("pack_line_requested", pack_selected_chain_into_recipe_box)
+	if hud.has_signal("blueprint_copy_requested"):
+		hud.connect("blueprint_copy_requested", copy_selected_blueprint)
+	if hud.has_signal("blueprint_paste_requested"):
+		hud.connect("blueprint_paste_requested", paste_blueprint)
+	if hud.has_signal("save_requested"):
+		hud.connect("save_requested", func(): save_to_slot("slot_1", false))
+	if hud.has_signal("menu_requested"):
+		hud.connect("menu_requested", _return_to_main_menu)
+	if hud.has_signal("select_tool_requested"):
+		hud.connect("select_tool_requested", _on_select_select_tool)
+	if hud.has_signal("blueprints_requested"):
+		hud.connect("blueprints_requested", func(): _toggle_blueprint_modal(false))
+	if hud.has_signal("selection_copy_requested"):
+		hud.connect("selection_copy_requested", copy_selected_blueprint)
+	if hud.has_signal("selection_cut_requested"):
+		hud.connect("selection_cut_requested", _cut_selection)
+	if hud.has_signal("selection_delete_requested"):
+		hud.connect("selection_delete_requested", _delete_multi_selection)
+	if hud.has_signal("selection_save_blueprint_requested"):
+		hud.connect("selection_save_blueprint_requested", _open_save_blueprint_modal)
+	if hud.has_signal("selection_clear_requested"):
+		hud.connect("selection_clear_requested", _clear_multi_selection)
 
 	# Connect Inspector actions
 	inspector.rotate_requested.connect(_rotate_placed_building)
@@ -600,6 +859,7 @@ func _init_ui() -> void:
 	)
 	inspector.closed.connect(func():
 		selected_building = null
+		_sync_blueprint_modal_selection()
 	)
 
 	var events := _get_events()
@@ -644,6 +904,9 @@ func _init_session() -> void:
 
 	hud.set_field_guide(field_guide)
 	hud.setup(economy_manager, research_manager, game_mode, defense_mode_enabled)
+	if _has_loaded_unseen_unlocks and hud.has_method("set_unseen_unlocks"):
+		hud.call("set_unseen_unlocks", _loaded_unseen_unlocks)
+		_has_loaded_unseen_unlocks = false
 	_sync_compute_budget()
 	set_game_speed(sim_clock.game_speed)
 
@@ -652,7 +915,7 @@ func _init_session() -> void:
 	elif game_mode == "sandbox":
 		_post_toast("Free Sandbox: Everything Unlocked & Free Building!", "info")
 	else:
-		_post_toast("Workshop Open! Connect Number Taps & Belts to your Delivery Hub!", "info")
+		_post_toast("Workshop Open! Connect Miners & Belts to your Delivery Hub!", "info")
 
 
 func _ensure_core_placed() -> void:
@@ -706,6 +969,8 @@ func _on_nerdy_mode_changed(_enabled: bool) -> void:
 func _toggle_tech_modal() -> void:
 	if field_guide_modal != null and field_guide_modal.visible:
 		field_guide_modal.close_modal()
+	if blueprint_modal != null and blueprint_modal.visible:
+		blueprint_modal.close_modal()
 	if tech_modal != null:
 		tech_modal.toggle_modal()
 
@@ -713,12 +978,36 @@ func _toggle_tech_modal() -> void:
 func _toggle_field_guide_modal() -> void:
 	if tech_modal != null and tech_modal.visible:
 		tech_modal.close_modal()
+	if blueprint_modal != null and blueprint_modal.visible:
+		blueprint_modal.close_modal()
 	if field_guide_modal != null:
 		field_guide_modal.toggle_modal()
 
 
+func _toggle_blueprint_modal(focus_save: bool = false) -> void:
+	if tech_modal != null and tech_modal.visible:
+		tech_modal.close_modal()
+	if field_guide_modal != null and field_guide_modal.visible:
+		field_guide_modal.close_modal()
+	if blueprint_modal == null:
+		return
+	_sync_blueprint_modal_selection()
+	if focus_save:
+		blueprint_modal.open_modal(true)
+	else:
+		blueprint_modal.toggle_modal()
+
+
+func _open_save_blueprint_modal() -> void:
+	_toggle_blueprint_modal(_can_save_blueprint_selection())
+
+
 func _is_any_modal_open() -> bool:
-	return (tech_modal != null and tech_modal.visible) or (field_guide_modal != null and field_guide_modal.visible)
+	return (
+		(tech_modal != null and tech_modal.visible)
+		or (field_guide_modal != null and field_guide_modal.visible)
+		or (blueprint_modal != null and blueprint_modal.visible)
+	)
 
 
 func _is_nerdy_mode() -> bool:
@@ -736,46 +1025,49 @@ func _on_number_delivered_popup(value) -> void:
 	var mv: MathValue = value as MathValue
 	var anchor := _get_nexus_popup_anchor()
 	var nerdy := _is_nerdy_mode()
-	var coin_sym := "◈" if nerdy else "◉"
 	if mv.is_error():
 		if _popup_cooldown <= 0.0:
 			_popup_cooldown = 0.4
-			var err_txt := "∅ +◈1" if nerdy else "✨ Scrap Bin +◉1"
+			var err_txt := "Err +1" if nerdy else "Scrap Bin +1"
 			_floating_popups.spawn(anchor, err_txt, Color(0.984, 0.749, 0.141), 1.35, 11)
 		return
 	if mv.is_int() and mv.is_prime():
 		if _popup_cooldown <= 0.15:
 			_popup_cooldown = 0.28
-			var prime_txt := ("★ ℙ %s" % mv.canonical_key()) if nerdy else ("★ Unbreakable! %s" % mv.canonical_key())
+			var prime_txt := ("Prime %s" % mv.canonical_key()) if nerdy else ("Unbreakable! %s" % mv.canonical_key())
 			_floating_popups.spawn(anchor, prime_txt, Color(0.957, 0.725, 0.259), 1.5, 12)
 		return
 	if mv.is_rational():
 		if _popup_cooldown <= 0.0:
 			_popup_cooldown = 0.35
-			var rat_txt := ("ℚ %s" % mv.canonical_key()) if nerdy else ("%s +%s" % [coin_sym, mv.canonical_key()])
+			var rat_txt := ("Q %s" % mv.canonical_key()) if nerdy else ("+%s" % mv.canonical_key())
 			_floating_popups.spawn(anchor, rat_txt, Color(0.180, 0.769, 0.714), 1.4, 11)
 		return
 	if (mv.complexity >= 2 or absf(mv.to_float()) >= 10.0) and _popup_cooldown <= 0.0:
 		_popup_cooldown = 0.45
-		_floating_popups.spawn(anchor, "%s +%s" % [coin_sym, mv.canonical_key()], Color(0.298, 0.788, 0.941), 1.35, 11)
+		_floating_popups.spawn(anchor, "+%s" % mv.canonical_key(), Color(0.298, 0.788, 0.941), 1.35, 11)
 
 
 func _on_contract_completed_popup(_contract_id: String, reward: float) -> void:
 	if _floating_popups == null:
 		return
 	var nerdy := _is_nerdy_mode()
-	var txt := ("✓ Commission +◈%.0f" % reward) if nerdy else ("✓ Order +◉%.0f" % reward)
+	var txt := ("Commission +%.0f" % reward) if nerdy else ("Order +%.0f" % reward)
 	_floating_popups.spawn(_get_nexus_popup_anchor() + Vector2(0.0, -14.0), txt, Color(0.957, 0.725, 0.259), 2.0, 13)
 
 
 func _on_aha_sticker_popup(_id: StringName, title: String, _math_name: String, _blurb: String) -> void:
 	if _floating_popups == null:
 		return
-	_floating_popups.spawn(_get_nexus_popup_anchor() + Vector2(0.0, -28.0), "💡 Aha! %s" % title, Color(0.957, 0.725, 0.259), 2.4, 13)
+	_floating_popups.spawn(_get_nexus_popup_anchor() + Vector2(0.0, -28.0), "New Sticker: %s" % title, Color(0.957, 0.725, 0.259), 2.4, 13)
 
 
 func _on_world_tech_unlocked(tech_id: StringName) -> void:
 	_sync_compute_budget()
+	if research_manager != null:
+		var unlocked_tn := research_manager.get_tech(tech_id)
+		if unlocked_tn != null and (unlocked_tn.unlocks_buildings.has(&"wire_mk2") or unlocked_tn.unlocks_buildings.has(&"wire_mk3")):
+			_preferred_wire_tier = 0
 	if _floating_popups == null:
 		return
 	var title := String(tech_id)
@@ -784,7 +1076,7 @@ func _on_world_tech_unlocked(tech_id: StringName) -> void:
 		if tn != null:
 			title = tn.title
 	var verb := "Proved" if _is_nerdy_mode() else "Unlocked"
-	_floating_popups.spawn(_get_nexus_popup_anchor() + Vector2(0.0, -24.0), "★ %s: %s" % [verb, title], Color(0.702, 0.533, 1.0), 2.3, 13)
+	_floating_popups.spawn(_get_nexus_popup_anchor() + Vector2(0.0, -24.0), "%s: %s" % [verb, title], Color(0.702, 0.533, 1.0), 2.3, 13)
 
 
 func _get_camera_view_rect(margin: float = 64.0) -> Rect2:
@@ -920,6 +1212,32 @@ func _update_hover_and_ghost(delta: float = 0.0) -> void:
 			_ghost_overlay.rot_steps = placing_rot
 			_ghost_overlay.is_valid = valid
 			_ghost_overlay.show_delete_cursor = false
+			_ghost_overlay.show_blueprint = false
+			_ghost_overlay.visible = true
+			_ghost_overlay.queue_redraw()
+		wire_tooltip.hide_tooltip()
+		_last_wire_inspect_tile = INVALID_TILE
+		_wire_inspect_timer = 0.0
+		_set_hovered_building(null)
+		_clear_wire_hover()
+		return
+
+	if current_state == ToolState.PASTING_BLUEPRINT and not _clipboard_blueprint.is_empty() and not mouse_over_ui:
+		var bp_size := _get_blueprint_size(_clipboard_blueprint)
+		var anchor := grid_system.world_to_origin_tile(world_pos, bp_size)
+		var check := _validate_blueprint_placement(_clipboard_blueprint, anchor)
+		var valid := bool(check["valid"])
+		var reason := str(check["reason"])
+		if _ghost_last_mode != 3 or _ghost_last_tile != anchor or _ghost_last_valid != valid or _ghost_last_bp_rev != _clipboard_bp_rev or _ghost_last_bp_reason != reason:
+			_ghost_last_mode = 3
+			_ghost_last_tile = anchor
+			_ghost_last_valid = valid
+			_ghost_last_bp_rev = _clipboard_bp_rev
+			_ghost_last_bp_reason = reason
+			_sync_ghost_blueprint_data(anchor, bp_size, valid, float(check["total_cost"]), reason)
+			_ghost_overlay.def = null
+			_ghost_overlay.show_delete_cursor = false
+			_ghost_overlay.show_blueprint = true
 			_ghost_overlay.visible = true
 			_ghost_overlay.queue_redraw()
 		wire_tooltip.hide_tooltip()
@@ -936,6 +1254,7 @@ func _update_hover_and_ghost(delta: float = 0.0) -> void:
 			_ghost_overlay.def = null
 			_ghost_overlay.delete_tile = tile
 			_ghost_overlay.show_delete_cursor = true
+			_ghost_overlay.show_blueprint = false
 			_ghost_overlay.visible = true
 			_ghost_overlay.queue_redraw()
 		var b := building_system.get_building_at_tile(tile)
@@ -948,18 +1267,36 @@ func _update_hover_and_ghost(delta: float = 0.0) -> void:
 
 	if _ghost_last_mode != 0:
 		_ghost_overlay.visible = false
+		_ghost_overlay.show_blueprint = false
 		_ghost_last_mode = 0
 
-	if current_state == ToolState.DRAWING_WIRE and not mouse_over_ui:
+	var quick_wire_hover := (
+		current_state == ToolState.IDLE
+		and not _is_dragging_select
+		and not _m1_drag_pending
+		and not _quick_delete_active
+		and not _is_text_input_focused()
+		and Input.is_key_pressed(KEY_SHIFT)
+	)
+	if (current_state == ToolState.DRAWING_WIRE or _quick_wire_active or quick_wire_hover) and not mouse_over_ui:
 		_set_hovered_building(null)
 		wire_tooltip.hide_tooltip()
 		_last_wire_inspect_tile = INVALID_TILE
 		_wire_inspect_timer = 0.0
 		if wire_system != null and wire_system.has_method("set_hover_tile"):
+			var use_quick := _quick_wire_active or quick_wire_hover
 			wire_system.set_hover_tile(tile)
-			wire_system.set("preview_tier", active_wire_tier)
-			wire_system.set("preview_wire_type", _wire_kind_to_enum(active_wire_kind))
+			wire_system.set("preview_tier", _get_quick_wire_tier() if use_quick else active_wire_tier)
+			wire_system.set("preview_wire_type", _wire_kind_to_enum("wire" if use_quick else active_wire_kind))
 			wire_system.set("current_wire_dir_index", wire_dir_index)
+		return
+
+	if current_state == ToolState.SELECTING or _is_dragging_select:
+		_set_hovered_building(null)
+		wire_tooltip.hide_tooltip()
+		_last_wire_inspect_tile = INVALID_TILE
+		_wire_inspect_timer = 0.0
+		_clear_wire_hover()
 		return
 
 	_clear_wire_hover()
@@ -1008,11 +1345,39 @@ func _clear_wire_hover() -> void:
 
 
 func _input(event: InputEvent) -> void:
-	# Always capture LMB release globally so dragging over UI never freezes wire preview!
-	if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT and not event.pressed:
-		if _is_dragging_wire:
-			_commit_wire_drag()
-		_is_dragging_delete = false
+	# Always capture LMB / RMB release globally so dragging over UI never sticks!
+	if event is InputEventMouseButton and not event.pressed:
+		if event.button_index == MOUSE_BUTTON_LEFT:
+			if _m1_drag_pending:
+				var clicked_b := _m1_pressed_building
+				_m1_drag_pending = false
+				_m1_pressed_building = null
+				_m1_drag_exceeded_threshold = false
+				if clicked_b != null and is_instance_valid(clicked_b):
+					_clear_multi_selection()
+					_select_building(clicked_b)
+			elif _is_dragging_select:
+				var drag_dist := get_viewport().get_mouse_position().distance_to(_m1_press_screen_pos)
+				if current_state == ToolState.IDLE and not _m1_drag_exceeded_threshold and drag_dist < CLICK_DRAG_THRESHOLD_PX:
+					_cancel_select_drag()
+					var click_tile := grid_system.pos_to_tile(_m1_press_world_pos)
+					var b_click := building_system.get_building_at_tile(click_tile)
+					if b_click != null and is_instance_valid(b_click):
+						_clear_multi_selection()
+						_select_building(b_click)
+					else:
+						_clear_multi_selection()
+						if selected_building != null:
+							_select_building(null)
+				else:
+					_finish_select_drag()
+			if _is_dragging_wire:
+				_commit_wire_drag()
+			_is_dragging_delete = false
+		elif event.button_index == MOUSE_BUTTON_RIGHT:
+			_quick_delete_active = false
+			_quick_delete_warned_core = false
+			_last_quick_delete_tile = INVALID_TILE
 
 	if event is InputEventKey and event.pressed and not event.echo:
 		if event.ctrl_pressed:
@@ -1024,8 +1389,16 @@ func _input(event: InputEvent) -> void:
 				copy_selected_blueprint()
 				get_viewport().set_input_as_handled()
 				return
+			elif event.keycode == KEY_X and not _is_text_input_focused():
+				_cut_selection()
+				get_viewport().set_input_as_handled()
+				return
 			elif event.keycode == KEY_V and not _is_text_input_focused():
 				paste_blueprint()
+				get_viewport().set_input_as_handled()
+				return
+			elif event.keycode == KEY_B and not _is_text_input_focused():
+				_open_save_blueprint_modal()
 				get_viewport().set_input_as_handled()
 				return
 			elif event.keycode == KEY_P and not _is_text_input_focused():
@@ -1040,6 +1413,10 @@ func _input(event: InputEvent) -> void:
 					fo.release_focus()
 				get_viewport().set_input_as_handled()
 				return
+			if blueprint_modal != null and blueprint_modal.visible:
+				blueprint_modal.close_modal()
+				get_viewport().set_input_as_handled()
+				return
 			if field_guide_modal != null and field_guide_modal.visible:
 				field_guide_modal.close_modal()
 				get_viewport().set_input_as_handled()
@@ -1048,8 +1425,20 @@ func _input(event: InputEvent) -> void:
 				tech_modal.close_modal()
 				get_viewport().set_input_as_handled()
 				return
+			if _is_dragging_wire:
+				_cancel_wire_drag()
+				get_viewport().set_input_as_handled()
+				return
+			if _is_dragging_select or _m1_drag_pending:
+				_cancel_select_drag()
+				get_viewport().set_input_as_handled()
+				return
 			if current_state != ToolState.IDLE:
-				_set_idle_tool()
+				_set_idle_tool(true)
+				get_viewport().set_input_as_handled()
+				return
+			if _has_multi_selection():
+				_clear_multi_selection()
 				get_viewport().set_input_as_handled()
 				return
 			if selected_building != null:
@@ -1059,6 +1448,11 @@ func _input(event: InputEvent) -> void:
 
 
 func _unhandled_input(event: InputEvent) -> void:
+	if blueprint_modal != null and blueprint_modal.visible:
+		if event is InputEventKey and event.pressed and not event.echo and not _is_text_input_focused() and event.keycode == KEY_B and not event.ctrl_pressed:
+			blueprint_modal.close_modal()
+			get_viewport().set_input_as_handled()
+		return
 	if field_guide_modal != null and field_guide_modal.visible:
 		if event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_G:
 			field_guide_modal.close_modal()
@@ -1103,23 +1497,34 @@ func _unhandled_input(event: InputEvent) -> void:
 			KEY_G:
 				_toggle_field_guide_modal()
 				return
-			KEY_W:
-				if not Input.is_key_pressed(KEY_SHIFT):
-					_on_select_wire_tool("wire", active_wire_tier if active_wire_kind == "wire" else 1)
+			KEY_B:
+				if not event.ctrl_pressed and not event.alt_pressed:
+					_toggle_blueprint_modal(false)
+					return
+			KEY_F:
+				if not event.ctrl_pressed and not event.alt_pressed:
+					_on_select_wire_tool("wire", active_wire_tier if active_wire_kind == "wire" else _get_quick_wire_tier())
 					return
 			KEY_X:
-				if research_manager.is_building_unlocked(&"crossing") or research_manager.sandbox_unlocked:
-					_on_select_wire_tool("crossing", 1)
-				else:
-					_post_toast("Unlock Belt Overpasses in Upgrades [T]", "warning")
-				return
-			KEY_DELETE:
-				_on_select_delete_tool()
+				if not event.ctrl_pressed:
+					if research_manager.is_building_unlocked(&"crossing") or research_manager.sandbox_unlocked:
+						_on_select_wire_tool("crossing", 1)
+					else:
+						_post_toast("Unlock Belt Overpasses in Upgrades", "warning")
+					return
+			KEY_DELETE, KEY_BACKSPACE:
+				if _has_multi_selection():
+					_delete_multi_selection()
+				elif selected_building != null and is_instance_valid(selected_building):
+					_demolish_building(selected_building, true)
 				return
 			KEY_R:
 				if current_state == ToolState.PLACING_BUILDING:
 					if placing_def != null and placing_def.rotatable:
 						placing_rot = (placing_rot + 1) % 4
+				elif current_state == ToolState.PASTING_BLUEPRINT and not _clipboard_blueprint.is_empty():
+					_clipboard_blueprint = _rotate_blueprint_cw(_clipboard_blueprint)
+					_clipboard_bp_rev += 1
 				elif selected_building != null and is_instance_valid(selected_building):
 					_rotate_placed_building(selected_building)
 				return
@@ -1131,14 +1536,30 @@ func _unhandled_input(event: InputEvent) -> void:
 					wire_system.set("debug_mode", not bool(wire_system.get("debug_mode")))
 				return
 
-	# Mouse motion (MMB pan, wire drag, delete drag)
+	# Mouse motion (MMB pan, select marquee, wire drag, delete drag, quick delete)
 	if event is InputEventMouseMotion:
 		if Input.is_mouse_button_pressed(MOUSE_BUTTON_MIDDLE) and camera != null:
 			camera.position -= event.relative / maxf(0.05, camera.zoom.x)
-		if _is_dragging_wire and current_state == ToolState.DRAWING_WIRE:
+		if _m1_drag_pending:
+			if get_viewport().get_mouse_position().distance_to(_m1_press_screen_pos) >= CLICK_DRAG_THRESHOLD_PX:
+				_m1_drag_pending = false
+				_m1_pressed_building = null
+				_m1_drag_exceeded_threshold = true
+				_start_marquee_selection(_m1_press_world_pos)
+				_update_select_drag(get_global_mouse_position())
+		elif _is_dragging_select:
+			if not _m1_drag_exceeded_threshold and get_viewport().get_mouse_position().distance_to(_m1_press_screen_pos) >= CLICK_DRAG_THRESHOLD_PX:
+				_m1_drag_exceeded_threshold = true
+			_update_select_drag(get_global_mouse_position())
+		elif _is_dragging_wire and (current_state == ToolState.DRAWING_WIRE or _quick_wire_active):
 			_extend_wire_drag(grid_system.pos_to_tile(get_global_mouse_position()))
 		elif _is_dragging_delete and current_state == ToolState.DELETING:
 			_delete_at_tile(grid_system.pos_to_tile(get_global_mouse_position()))
+		elif _quick_delete_active and current_state == ToolState.IDLE:
+			var qtile := grid_system.pos_to_tile(get_global_mouse_position())
+			if qtile != _last_quick_delete_tile:
+				_last_quick_delete_tile = qtile
+				_quick_delete_at_tile(qtile)
 
 	# Mouse buttons
 	if event is InputEventMouseButton:
@@ -1148,17 +1569,44 @@ func _unhandled_input(event: InputEvent) -> void:
 		if event.button_index == MOUSE_BUTTON_RIGHT and event.pressed:
 			if _is_dragging_wire:
 				_cancel_wire_drag()
+			elif _is_dragging_select or _m1_drag_pending:
+				_cancel_select_drag()
 			elif current_state != ToolState.IDLE:
-				_set_idle_tool()
-			elif selected_building != null:
-				_select_building(null)
+				_set_idle_tool(true)
+			else:
+				# Default M2 in IDLE: instant delete on wire or building (and drag-delete while held)
+				var b_rmb := building_system.get_building_at_tile(tile)
+				var has_w_rmb: bool = wire_system != null and wire_system.has_method("has_wire") and bool(wire_system.has_wire(tile))
+				_quick_delete_active = true
+				_quick_delete_warned_core = false
+				_last_quick_delete_tile = tile
+				if b_rmb != null or has_w_rmb:
+					_quick_delete_at_tile(tile)
+				else:
+					if _has_multi_selection():
+						_clear_multi_selection()
+					if selected_building != null:
+						_select_building(null)
 			return
 
 		if event.button_index == MOUSE_BUTTON_LEFT and event.pressed:
 			match current_state:
 				ToolState.IDLE:
-					var b := building_system.get_building_at_tile(tile)
-					_select_building(b)
+					if event.shift_pressed:
+						if grid_system.is_tile_in_bounds(tile):
+							_begin_wire_drag(tile)
+					else:
+						_m1_press_screen_pos = get_viewport().get_mouse_position()
+						_m1_press_world_pos = world_pos
+						_m1_drag_exceeded_threshold = false
+						var b := building_system.get_building_at_tile(tile)
+						if b != null:
+							_m1_pressed_building = b
+							_m1_drag_pending = true
+						else:
+							_m1_pressed_building = null
+							_m1_drag_pending = false
+							_start_marquee_selection(world_pos)
 				ToolState.PLACING_BUILDING:
 					_try_place_active_building(world_pos)
 				ToolState.DRAWING_WIRE:
@@ -1166,6 +1614,13 @@ func _unhandled_input(event: InputEvent) -> void:
 				ToolState.DELETING:
 					_is_dragging_delete = true
 					_delete_at_tile(tile)
+				ToolState.SELECTING:
+					_m1_press_screen_pos = get_viewport().get_mouse_position()
+					_m1_press_world_pos = world_pos
+					_m1_drag_exceeded_threshold = false
+					_start_marquee_selection(world_pos)
+				ToolState.PASTING_BLUEPRINT:
+					_try_stamp_blueprint(world_pos)
 
 
 func _handle_wire_rotate_key(clockwise: bool) -> void:
@@ -1194,9 +1649,12 @@ func _on_select_building_tool(def_id: StringName) -> void:
 		return
 	var tool_key := "b:%s" % String(def_id)
 	if current_state == ToolState.PLACING_BUILDING and placing_def != null and placing_def.id == def_id and placing_blueprint_config.is_empty():
-		_set_idle_tool()
+		_set_idle_tool(false)
 		return
 	_cancel_wire_drag()
+	_cancel_select_drag()
+	_clear_multi_selection()
+	_quick_delete_active = false
 	current_state = ToolState.PLACING_BUILDING
 	placing_def = def
 	placing_rot = 0
@@ -1207,12 +1665,17 @@ func _on_select_building_tool(def_id: StringName) -> void:
 func _on_select_wire_tool(kind: String, tier: int) -> void:
 	var tool_key := "w:%s:%d" % [kind, tier]
 	if current_state == ToolState.DRAWING_WIRE and active_wire_kind == kind and active_wire_tier == tier:
-		_set_idle_tool()
+		_set_idle_tool(false)
 		return
 	_cancel_wire_drag()
+	_cancel_select_drag()
+	_clear_multi_selection()
+	_quick_delete_active = false
 	current_state = ToolState.DRAWING_WIRE
 	active_wire_kind = kind
 	active_wire_tier = clampi(tier, 1, 3)
+	if kind == "wire":
+		_preferred_wire_tier = active_wire_tier
 	placing_def = null
 	placing_blueprint_config = {}
 	hud.set_active_tool(tool_key)
@@ -1220,21 +1683,43 @@ func _on_select_wire_tool(kind: String, tier: int) -> void:
 
 func _on_select_delete_tool() -> void:
 	if current_state == ToolState.DELETING:
-		_set_idle_tool()
+		_set_idle_tool(false)
 		return
 	_cancel_wire_drag()
+	_cancel_select_drag()
+	_clear_multi_selection()
+	_quick_delete_active = false
 	current_state = ToolState.DELETING
 	placing_def = null
 	placing_blueprint_config = {}
 	hud.set_active_tool("delete")
 
 
-func _set_idle_tool() -> void:
+func _on_select_select_tool() -> void:
+	if current_state == ToolState.SELECTING:
+		_set_idle_tool(true)
+		return
 	_cancel_wire_drag()
+	_cancel_select_drag()
+	_quick_delete_active = false
+	current_state = ToolState.SELECTING
+	placing_def = null
+	placing_blueprint_config = {}
+	hud.set_active_tool("select")
+
+
+func _set_idle_tool(clear_selection: bool = true) -> void:
+	_cancel_wire_drag()
+	_cancel_select_drag()
 	_is_dragging_delete = false
+	_quick_delete_active = false
+	_quick_delete_warned_core = false
+	_last_quick_delete_tile = INVALID_TILE
 	current_state = ToolState.IDLE
 	placing_def = null
 	placing_blueprint_config = {}
+	if clear_selection:
+		_clear_multi_selection()
 	hud.set_active_tool("")
 
 
@@ -1245,6 +1730,7 @@ func _select_building(b: BuildingBase) -> void:
 		events.building_selected.emit(b)
 	else:
 		inspector.inspect_building(b)
+	_sync_blueprint_modal_selection()
 
 
 func _try_place_active_building(world_pos: Vector2) -> void:
@@ -1256,9 +1742,8 @@ func _try_place_active_building(world_pos: Vector2) -> void:
 		_post_toast("Cannot place here: blocked or out of bounds", "warning")
 		return
 	if not economy_manager.can_afford(placing_def.build_cost_credits):
-		var coin_sym := "◈" if _is_nerdy_mode() else "◉"
 		var unit := "Proofs" if _is_nerdy_mode() else "Coins"
-		_post_toast("Need %s %.0f %s to build %s" % [coin_sym, placing_def.build_cost_credits, unit, placing_def.display_name], "warning")
+		_post_toast("Need %.0f %s to build %s" % [placing_def.build_cost_credits, unit, placing_def.display_name], "warning")
 		return
 
 	var placed := building_system.place_building(placing_def, origin, placing_rot)
@@ -1301,20 +1786,33 @@ func _rotate_placed_building(b: BuildingBase) -> void:
 	_sync_compute_budget()
 
 
-func _demolish_building(b: BuildingBase) -> void:
+func _demolish_building(b: BuildingBase, show_toast: bool = false) -> void:
 	if b == null or not is_instance_valid(b) or b.definition == null:
 		return
 	if b.definition.id == &"core":
 		_post_toast("Delivery Hub cannot be removed", "warning")
 		return
+	var b_name := b.definition.display_name
+	var bid := b.building_id
 	var refund := b.definition.build_cost_credits * b.definition.refund_ratio
 	var was_selected := (selected_building == b)
-	if building_system.remove_building(b.building_id):
+	if hovered_building == b:
+		_set_hovered_building(null)
+	if building_system.remove_building(bid):
 		if not economy_manager.sandbox_free_mode and refund > 0.0:
 			economy_manager.add_credits(refund)
 		if was_selected:
 			_select_building(null)
+		var sel_idx := _selected_building_ids.find(bid)
+		if sel_idx != -1:
+			_selected_building_ids.remove_at(sel_idx)
+			_sync_selection_ui()
 		_sync_compute_budget()
+		if show_toast:
+			if not economy_manager.sandbox_free_mode and refund > 0.0:
+				_post_toast("Removed %s (+%.0f)" % [b_name, refund], "info")
+			else:
+				_post_toast("Removed %s" % b_name, "info")
 
 
 func _delete_at_tile(tile: Vector2i) -> void:
@@ -1323,10 +1821,76 @@ func _delete_at_tile(tile: Vector2i) -> void:
 	var b := building_system.get_building_at_tile(tile)
 	if b != null:
 		if b.definition != null and b.definition.id != &"core":
-			_demolish_building(b)
+			_demolish_building(b, false)
 		return
 	if wire_system != null and wire_system.has_method("has_wire") and wire_system.has_wire(tile):
 		wire_system.remove_wire(tile)
+		var w_idx := _selected_wire_tiles.find(tile)
+		if w_idx != -1:
+			_selected_wire_tiles.remove_at(w_idx)
+			_sync_selection_ui()
+
+
+func _quick_delete_at_tile(tile: Vector2i) -> void:
+	if not grid_system.is_tile_in_bounds(tile):
+		return
+	var b := building_system.get_building_at_tile(tile)
+	if b != null:
+		if b.definition != null and b.definition.id == &"core":
+			if not _quick_delete_warned_core:
+				_quick_delete_warned_core = true
+				_post_toast("Delivery Hub cannot be removed", "warning")
+			return
+		_demolish_building(b, true)
+		return
+	if wire_system != null and wire_system.has_method("has_wire") and wire_system.has_wire(tile):
+		wire_system.remove_wire(tile)
+		var w_idx := _selected_wire_tiles.find(tile)
+		if w_idx != -1:
+			_selected_wire_tiles.remove_at(w_idx)
+			_sync_selection_ui()
+
+
+func _is_wire_tier_unlocked(tier: int) -> bool:
+	if tier <= 1:
+		return true
+	if research_manager == null or research_manager.sandbox_unlocked:
+		return true
+	if tier == 2:
+		return research_manager.is_building_unlocked(&"wire_mk2")
+	if tier == 3:
+		return research_manager.is_building_unlocked(&"wire_mk3")
+	return false
+
+
+func _get_highest_unlocked_wire_tier() -> int:
+	if _is_wire_tier_unlocked(3):
+		return 3
+	if _is_wire_tier_unlocked(2):
+		return 2
+	return 1
+
+
+func _get_quick_wire_tier() -> int:
+	if _preferred_wire_tier > 0 and _is_wire_tier_unlocked(_preferred_wire_tier):
+		return _preferred_wire_tier
+	return _get_highest_unlocked_wire_tier()
+
+
+func _begin_wire_drag(tile: Vector2i) -> void:
+	if wire_system == null or not grid_system.is_tile_in_bounds(tile):
+		return
+	_cancel_select_drag()
+	_clear_multi_selection()
+	_quick_wire_prev_kind = active_wire_kind
+	active_wire_kind = "wire"
+	active_wire_tier = _get_quick_wire_tier()
+	_quick_wire_active = true
+	_is_dragging_wire = true
+	wire_system.set("is_previewing", true)
+	wire_system.set("preview_tier", active_wire_tier)
+	wire_system.set("preview_wire_type", 0)
+	wire_system.set("preview_points", [tile])
 
 
 func _begin_wire_action(tile: Vector2i) -> void:
@@ -1432,72 +1996,712 @@ func _commit_wire_drag() -> void:
 
 func _cancel_wire_drag() -> void:
 	_is_dragging_wire = false
+	if _quick_wire_active:
+		_quick_wire_active = false
+		active_wire_kind = _quick_wire_prev_kind
 	if wire_system != null and wire_system.has_method("set_preview_points"):
 		wire_system.set("is_previewing", false)
 		wire_system.set("preview_points", [])
 
 
-func copy_selected_blueprint() -> void:
-	if selected_building == null or not is_instance_valid(selected_building) or selected_building.definition == null:
-		_post_toast("Select a machine first to copy its blueprint", "warning")
-		return
-	if selected_building.definition.id == &"core":
-		_post_toast("Origin Nexus cannot be blueprinted", "warning")
-		return
+func _has_multi_selection() -> bool:
+	return not _selected_building_ids.is_empty() or not _selected_wire_tiles.is_empty()
 
-	var cfg: Dictionary = {}
-	if selected_building is SourceMachine:
-		var sm := selected_building as SourceMachine
-		cfg = {"mode": sm.mode, "constant_value": sm.constant_value, "sequence_type": sm.sequence_type}
-	elif selected_building is OperatorMachine:
-		var om := selected_building as OperatorMachine
-		cfg = {"op": om.op, "div_mode": om.div_mode}
-	elif selected_building is RoutingMachine:
-		var rm := selected_building as RoutingMachine
-		cfg = {
-			"route_mode": rm.route_mode,
-			"ratio_a": rm.ratio_a,
-			"ratio_b": rm.ratio_b,
-			"predicate": rm.predicate,
-			"compare_value": rm.compare_value_str,
-		}
-	elif selected_building is FormulaMachine:
-		var fm := selected_building as FormulaMachine
-		cfg = {
-			"tier": fm.tier,
-			"max_vars": fm.max_vars,
-			"max_complexity": fm.max_complexity,
-			"expression": fm.expression,
-			"error_policy": fm.error_policy,
-		}
-	elif selected_building is StreamMachine:
-		var stm := selected_building as StreamMachine
-		cfg = {
-			"stream_mode": stm.stream_mode,
-			"window": stm.window,
-			"seed_value": stm.seed_value,
-		}
-	elif selected_building is MatrixBlenderMachine:
-		var mb := selected_building as MatrixBlenderMachine
-		cfg = {
-			"blender_mode": mb.blender_mode,
-			"m00": mb.m00,
-			"m01": mb.m01,
-			"m10": mb.m10,
-			"m11": mb.m11,
-			"modulus": mb.modulus,
-		}
-	elif selected_building is ComputeGenerator:
-		cfg = {"compute_capacity": (selected_building as ComputeGenerator).compute_capacity}
 
-	copied_blueprint = {
-		"def_id": selected_building.definition.id,
-		"display_name": selected_building.definition.display_name,
-		"rot": selected_building.rotation_steps,
-		"config": cfg,
+func _can_save_blueprint_selection() -> bool:
+	if _has_multi_selection():
+		return true
+	return (
+		selected_building != null
+		and is_instance_valid(selected_building)
+		and selected_building.definition != null
+		and selected_building.definition.id != &"core"
+	)
+
+
+func _start_marquee_selection(world_pos: Vector2) -> void:
+	_cancel_wire_drag()
+	_quick_delete_active = false
+	if selected_building != null:
+		_select_building(null)
+	_is_dragging_select = true
+	_select_drag_start_tile = grid_system.pos_to_tile(world_pos)
+	_select_drag_current_tile = _select_drag_start_tile
+	if _selection_overlay != null:
+		_selection_overlay.set_drag_tiles(_select_drag_start_tile, _select_drag_current_tile, true)
+
+
+func _update_select_drag(world_pos: Vector2) -> void:
+	if not _is_dragging_select:
+		return
+	var tile := grid_system.pos_to_tile(world_pos)
+	if tile == _select_drag_current_tile:
+		return
+	_select_drag_current_tile = tile
+	if _selection_overlay != null:
+		_selection_overlay.set_drag_tiles(_select_drag_start_tile, _select_drag_current_tile, true)
+
+
+func _cancel_select_drag() -> void:
+	_m1_drag_pending = false
+	_m1_pressed_building = null
+	_m1_drag_exceeded_threshold = false
+	if not _is_dragging_select:
+		return
+	_is_dragging_select = false
+	if _selection_overlay != null:
+		_selection_overlay.is_dragging = false
+		_selection_overlay.queue_redraw()
+
+
+func _finish_select_drag() -> void:
+	_m1_drag_pending = false
+	_m1_pressed_building = null
+	_m1_drag_exceeded_threshold = false
+	if not _is_dragging_select:
+		return
+	_is_dragging_select = false
+	if _selection_overlay != null:
+		_selection_overlay.is_dragging = false
+
+	var min_x := maxi(grid_system.tile_min.x, mini(_select_drag_start_tile.x, _select_drag_current_tile.x))
+	var max_x := mini(grid_system.tile_max.x - 1, maxi(_select_drag_start_tile.x, _select_drag_current_tile.x))
+	var min_y := maxi(grid_system.tile_min.y, mini(_select_drag_start_tile.y, _select_drag_current_tile.y))
+	var max_y := mini(grid_system.tile_max.y - 1, maxi(_select_drag_start_tile.y, _select_drag_current_tile.y))
+
+	_selected_building_ids.clear()
+	_selected_wire_tiles.clear()
+
+	if min_x <= max_x and min_y <= max_y:
+		for b_val in building_system.buildings_by_id.values():
+			var b := b_val as BuildingBase
+			if b == null or not is_instance_valid(b) or b.definition == null:
+				continue
+			if b.definition.id == &"core":
+				continue
+			var fp := BuildingBase.get_rotated_footprint(b.definition.footprint, b.rotation_steps)
+			var b_min := b.origin_tile
+			var b_max := b.origin_tile + fp - Vector2i.ONE
+			if b_min.x <= max_x and b_max.x >= min_x and b_min.y <= max_y and b_max.y >= min_y:
+				_selected_building_ids.append(b.building_id)
+
+		if wire_system != null and wire_system.has_method("has_wire"):
+			for x in range(min_x, max_x + 1):
+				for y in range(min_y, max_y + 1):
+					var t := Vector2i(x, y)
+					if wire_system.has_wire(t):
+						_selected_wire_tiles.append(t)
+
+	_sync_selection_ui()
+
+
+func _clear_multi_selection() -> void:
+	var had_any := _has_multi_selection()
+	_selected_building_ids.clear()
+	_selected_wire_tiles.clear()
+	if _selection_overlay != null:
+		_selection_overlay.set_selection([], [])
+	if hud != null and hud.has_method("set_selection_bar"):
+		hud.call("set_selection_bar", false, 0, 0)
+	if had_any or blueprint_modal != null:
+		_sync_blueprint_modal_selection()
+
+
+func _sync_selection_ui() -> void:
+	var valid_ids: Array[int] = []
+	var b_rects: Array[Rect2] = []
+	var ts := float(TILE_SIZE)
+	for bid in _selected_building_ids:
+		var b := building_system.buildings_by_id.get(bid, null) as BuildingBase
+		if b == null or not is_instance_valid(b) or b.definition == null or b.definition.id == &"core":
+			continue
+		valid_ids.append(bid)
+		var fp := BuildingBase.get_rotated_footprint(b.definition.footprint, b.rotation_steps)
+		b_rects.append(Rect2(Vector2(b.origin_tile) * ts, Vector2(fp) * ts))
+	_selected_building_ids = valid_ids
+
+	var valid_wires: Array[Vector2i] = []
+	if wire_system != null and wire_system.has_method("has_wire"):
+		for t in _selected_wire_tiles:
+			if wire_system.has_wire(t):
+				valid_wires.append(t)
+	_selected_wire_tiles = valid_wires
+
+	if _selection_overlay != null:
+		_selection_overlay.set_selection(b_rects, _selected_wire_tiles)
+
+	var b_count := _selected_building_ids.size()
+	var w_count := _selected_wire_tiles.size()
+	var has_sel := (b_count > 0 or w_count > 0)
+	if hud != null and hud.has_method("set_selection_bar"):
+		hud.call("set_selection_bar", has_sel, b_count, w_count)
+	_sync_blueprint_modal_selection()
+
+
+func _format_selection_summary(b_count: int, w_count: int) -> String:
+	var parts: Array[String] = []
+	if b_count > 0:
+		parts.append("%d %s" % [b_count, "building" if b_count == 1 else "buildings"])
+	if w_count > 0:
+		parts.append("%d %s" % [w_count, "belt" if w_count == 1 else "belts"])
+	return " & ".join(parts)
+
+
+func _sync_blueprint_modal_selection() -> void:
+	if blueprint_modal == null or not blueprint_modal.has_method("set_has_selection"):
+		return
+	if _has_multi_selection():
+		blueprint_modal.set_has_selection(true, _format_selection_summary(_selected_building_ids.size(), _selected_wire_tiles.size()))
+	elif selected_building != null and is_instance_valid(selected_building) and selected_building.definition != null and selected_building.definition.id != &"core":
+		blueprint_modal.set_has_selection(true, selected_building.definition.display_name)
+	else:
+		blueprint_modal.set_has_selection(false, "")
+
+
+func _delete_multi_selection() -> void:
+	if not _has_multi_selection():
+		return
+	var w_removed := 0
+	if wire_system != null and wire_system.has_method("has_wire"):
+		for t in _selected_wire_tiles:
+			if wire_system.has_wire(t):
+				wire_system.remove_wire(t)
+				w_removed += 1
+
+	var b_removed := 0
+	var total_refund := 0.0
+	for bid in _selected_building_ids:
+		var b := building_system.buildings_by_id.get(bid, null) as BuildingBase
+		if b == null or not is_instance_valid(b) or b.definition == null or b.definition.id == &"core":
+			continue
+		var refund := b.definition.build_cost_credits * b.definition.refund_ratio
+		if selected_building == b:
+			_select_building(null)
+		if hovered_building == b:
+			_set_hovered_building(null)
+		if building_system.remove_building(bid):
+			b_removed += 1
+			total_refund += refund
+
+	if not economy_manager.sandbox_free_mode and total_refund > 0.0:
+		economy_manager.add_credits(total_refund)
+	_sync_compute_budget()
+	_clear_multi_selection()
+
+	if b_removed > 0 or w_removed > 0:
+		if not economy_manager.sandbox_free_mode and total_refund > 0.0:
+			_post_toast("Removed %d buildings & %d belts (+%.0f)" % [b_removed, w_removed, total_refund], "info")
+		else:
+			_post_toast("Removed %d buildings & %d belts" % [b_removed, w_removed], "info")
+
+
+func _extract_building_blueprint_config(b: BuildingBase) -> Dictionary:
+	if b == null or not is_instance_valid(b):
+		return {}
+	var cfg: Dictionary = b.serialize_state()
+	# Strip transient runtime buffers & counters so stamped machines start clean
+	var transient_keys := [
+		"input_buffers",
+		"output_buffers",
+		"cycle_progress",
+		"seq_index",
+		"fib_a",
+		"fib_b",
+		"last_prime",
+		"rr_counter",
+		"halted_on_error",
+		"memory_emitted_seed",
+		"running_total",
+		"last_input",
+		"window_values",
+		"history",
+		"last_u_str",
+		"last_v_str",
+		"last_result_str",
+	]
+	for k in transient_keys:
+		cfg.erase(k)
+	return cfg
+
+
+func _build_blueprint_from_current_selection() -> Dictionary:
+	var buildings_src: Array[BuildingBase] = []
+	var wire_tiles_src: Array[Vector2i] = []
+
+	if _has_multi_selection():
+		for bid in _selected_building_ids:
+			var b := building_system.buildings_by_id.get(bid, null) as BuildingBase
+			if b != null and is_instance_valid(b) and b.definition != null and b.definition.id != &"core":
+				buildings_src.append(b)
+		if wire_system != null and wire_system.has_method("has_wire"):
+			for t in _selected_wire_tiles:
+				if wire_system.has_wire(t):
+					wire_tiles_src.append(t)
+	elif selected_building != null and is_instance_valid(selected_building) and selected_building.definition != null and selected_building.definition.id != &"core":
+		buildings_src.append(selected_building)
+
+	if buildings_src.is_empty() and wire_tiles_src.is_empty():
+		return {}
+
+	var min_x := 2147483647
+	var min_y := 2147483647
+	var max_x := -2147483648
+	var max_y := -2147483648
+
+	for b in buildings_src:
+		var fp := BuildingBase.get_rotated_footprint(b.definition.footprint, b.rotation_steps)
+		min_x = mini(min_x, b.origin_tile.x)
+		min_y = mini(min_y, b.origin_tile.y)
+		max_x = maxi(max_x, b.origin_tile.x + fp.x - 1)
+		max_y = maxi(max_y, b.origin_tile.y + fp.y - 1)
+
+	for t in wire_tiles_src:
+		min_x = mini(min_x, t.x)
+		min_y = mini(min_y, t.y)
+		max_x = maxi(max_x, t.x)
+		max_y = maxi(max_y, t.y)
+
+	var bp_w := maxi(1, max_x - min_x + 1)
+	var bp_h := maxi(1, max_y - min_y + 1)
+
+	var b_list: Array = []
+	for b in buildings_src:
+		b_list.append({
+			"def_id": String(b.definition.id),
+			"rel_tile": [b.origin_tile.x - min_x, b.origin_tile.y - min_y],
+			"rot": b.rotation_steps,
+			"config": _extract_building_blueprint_config(b),
+		})
+
+	var w_list: Array = []
+	for t in wire_tiles_src:
+		var wtype := str(wire_system.get_wire_type(t))
+		var tier := clampi(int(wire_system.get_wire_tier(t)), 1, 3)
+		var dirs_arr: Array = []
+		if wtype == "wire":
+			var d: Vector2i = wire_system.get_wire_dir(t)
+			dirs_arr.append([d.x, d.y])
+		elif wtype == "junction":
+			var raw_dirs: Array = wire_system.get_wire_dirs(t)
+			for d_var in raw_dirs:
+				if d_var is Vector2i:
+					var dv := d_var as Vector2i
+					dirs_arr.append([dv.x, dv.y])
+		w_list.append({
+			"rel_tile": [t.x - min_x, t.y - min_y],
+			"type": wtype,
+			"tier": tier,
+			"dirs": dirs_arr,
+		})
+
+	return {
+		"size": [bp_w, bp_h],
+		"buildings": b_list,
+		"wires": w_list,
 	}
-	hud.set_blueprint_available(true, selected_building.definition.display_name)
-	_post_toast("Copied blueprint: %s" % selected_building.definition.display_name, "info")
+
+
+func _parse_vec2i(val: Variant, fallback: Vector2i = Vector2i.ZERO) -> Vector2i:
+	if val is Vector2i:
+		return val as Vector2i
+	if val is Vector2:
+		var v2 := val as Vector2
+		return Vector2i(int(round(v2.x)), int(round(v2.y)))
+	if val is Array and (val as Array).size() >= 2:
+		var arr := val as Array
+		return Vector2i(int(arr[0]), int(arr[1]))
+	return fallback
+
+
+func _parse_vec2i_array(val: Variant) -> Array[Vector2i]:
+	var out: Array[Vector2i] = []
+	if val is Array:
+		for item in (val as Array):
+			out.append(_parse_vec2i(item, Vector2i(1, 0)))
+	return out
+
+
+func _get_blueprint_size(bp: Dictionary) -> Vector2i:
+	var sz := _parse_vec2i(bp.get("size", [1, 1]), Vector2i(1, 1))
+	return Vector2i(maxi(1, sz.x), maxi(1, sz.y))
+
+
+func _rotate_blueprint_cw(bp: Dictionary) -> Dictionary:
+	var sz := _get_blueprint_size(bp)
+	var old_w := sz.x
+	var old_h := sz.y
+
+	var new_buildings: Array = []
+	var raw_buildings: Variant = bp.get("buildings", [])
+	if raw_buildings is Array:
+		for b_var in (raw_buildings as Array):
+			if not (b_var is Dictionary):
+				continue
+			var b_entry := b_var as Dictionary
+			var def_id_str := str(b_entry.get("def_id", ""))
+			var def := _get_building_def(StringName(def_id_str))
+			var rot := posmod(int(b_entry.get("rot", 0)), 4)
+			var base_fp := def.footprint if def != null else Vector2i(2, 2)
+			var eff_fp := BuildingBase.get_rotated_footprint(base_fp, rot)
+			var rel := _parse_vec2i(b_entry.get("rel_tile", [0, 0]))
+			var new_rx := old_h - (rel.y + eff_fp.y)
+			var new_ry := rel.x
+			var new_rot := (rot + 1) % 4 if (def == null or def.rotatable) else rot
+			var cfg_var: Variant = b_entry.get("config", {})
+			var cfg_copy: Dictionary = (cfg_var as Dictionary).duplicate(true) if cfg_var is Dictionary else {}
+			new_buildings.append({
+				"def_id": def_id_str,
+				"rel_tile": [new_rx, new_ry],
+				"rot": new_rot,
+				"config": cfg_copy,
+			})
+
+	var new_wires: Array = []
+	var raw_wires: Variant = bp.get("wires", [])
+	if raw_wires is Array:
+		for w_var in (raw_wires as Array):
+			if not (w_var is Dictionary):
+				continue
+			var w_entry := w_var as Dictionary
+			var rel := _parse_vec2i(w_entry.get("rel_tile", [0, 0]))
+			var new_rx := old_h - 1 - rel.y
+			var new_ry := rel.x
+			var dirs := _parse_vec2i_array(w_entry.get("dirs", []))
+			var new_dirs: Array = []
+			for d in dirs:
+				new_dirs.append([-d.y, d.x])
+			new_wires.append({
+				"rel_tile": [new_rx, new_ry],
+				"type": str(w_entry.get("type", "wire")),
+				"tier": clampi(int(w_entry.get("tier", 1)), 1, 3),
+				"dirs": new_dirs,
+			})
+
+	var out := {
+		"size": [old_h, old_w],
+		"buildings": new_buildings,
+		"wires": new_wires,
+	}
+	if bp.has("name"):
+		out["name"] = str(bp["name"])
+	return out
+
+
+func _validate_blueprint_placement(bp: Dictionary, anchor_origin: Vector2i) -> Dictionary:
+	var total_cost := 0.0
+	var reason := ""
+	var valid := true
+	var occupied_internal := {}
+
+	var raw_buildings: Variant = bp.get("buildings", [])
+	if raw_buildings is Array:
+		for b_var in (raw_buildings as Array):
+			if not (b_var is Dictionary):
+				continue
+			var b_entry := b_var as Dictionary
+			var def_id := StringName(str(b_entry.get("def_id", "")))
+			var def := _get_building_def(def_id)
+			if def == null:
+				valid = false
+				if reason.is_empty():
+					reason = "Unknown machine in blueprint"
+				continue
+			if not research_manager.sandbox_unlocked and def.required_tech != &"" and not research_manager.is_building_unlocked(def.id):
+				valid = false
+				if reason.is_empty():
+					reason = "Locked: %s" % def.display_name
+			var rot := posmod(int(b_entry.get("rot", 0)), 4)
+			var eff_fp := BuildingBase.get_rotated_footprint(def.footprint, rot)
+			var rel := _parse_vec2i(b_entry.get("rel_tile", [0, 0]))
+			var b_origin := anchor_origin + rel
+			total_cost += def.build_cost_credits
+			if not grid_system.can_place(b_origin, eff_fp):
+				valid = false
+				if reason.is_empty():
+					reason = "Blocked or out of bounds"
+			for x in range(eff_fp.x):
+				for y in range(eff_fp.y):
+					var t := b_origin + Vector2i(x, y)
+					if occupied_internal.has(t):
+						valid = false
+						if reason.is_empty():
+							reason = "Overlapping blueprint tiles"
+					occupied_internal[t] = true
+
+	var raw_wires: Variant = bp.get("wires", [])
+	if raw_wires is Array:
+		for w_var in (raw_wires as Array):
+			if not (w_var is Dictionary):
+				continue
+			var w_entry := w_var as Dictionary
+			var rel := _parse_vec2i(w_entry.get("rel_tile", [0, 0]))
+			var w_tile := anchor_origin + rel
+			var wtype := str(w_entry.get("type", "wire"))
+			var tier := clampi(int(w_entry.get("tier", 1)), 1, 3)
+			if not grid_system.is_tile_in_bounds(w_tile) or grid_system.get_building_id_at(w_tile) != -1 or occupied_internal.has(w_tile):
+				valid = false
+				if reason.is_empty():
+					reason = "Blocked or out of bounds"
+			if wtype == "crossing" and not (research_manager.sandbox_unlocked or research_manager.is_building_unlocked(&"crossing")):
+				valid = false
+				if reason.is_empty():
+					reason = "Locked: Belt Overpass"
+			elif not _is_wire_tier_unlocked(tier):
+				valid = false
+				if reason.is_empty():
+					reason = "Locked: Belt Mk %d" % tier
+
+	if not economy_manager.can_afford(total_cost):
+		valid = false
+		if reason.is_empty():
+			var unit := "Proofs" if _is_nerdy_mode() else "Coins"
+			reason = "Need %.0f %s" % [total_cost, unit]
+
+	return {
+		"valid": valid,
+		"total_cost": total_cost,
+		"reason": reason,
+	}
+
+
+func _sync_ghost_blueprint_data(anchor: Vector2i, bp_size: Vector2i, valid: bool, total_cost: float, reason: String) -> void:
+	var g_buildings: Array[Dictionary] = []
+	var raw_buildings: Variant = _clipboard_blueprint.get("buildings", [])
+	if raw_buildings is Array:
+		for b_var in (raw_buildings as Array):
+			if not (b_var is Dictionary):
+				continue
+			var b_entry := b_var as Dictionary
+			var def := _get_building_def(StringName(str(b_entry.get("def_id", ""))))
+			if def == null:
+				continue
+			var rot := posmod(int(b_entry.get("rot", 0)), 4)
+			var fp := BuildingBase.get_rotated_footprint(def.footprint, rot)
+			g_buildings.append({
+				"def": def,
+				"rel_tile": _parse_vec2i(b_entry.get("rel_tile", [0, 0])),
+				"rot": rot,
+				"fp": fp,
+			})
+
+	var g_wires: Array[Dictionary] = []
+	var raw_wires: Variant = _clipboard_blueprint.get("wires", [])
+	if raw_wires is Array:
+		for w_var in (raw_wires as Array):
+			if not (w_var is Dictionary):
+				continue
+			var w_entry := w_var as Dictionary
+			g_wires.append({
+				"rel_tile": _parse_vec2i(w_entry.get("rel_tile", [0, 0])),
+				"type": str(w_entry.get("type", "wire")),
+				"tier": clampi(int(w_entry.get("tier", 1)), 1, 3),
+				"dirs": _parse_vec2i_array(w_entry.get("dirs", [])),
+			})
+
+	_ghost_overlay.bp_origin = anchor
+	_ghost_overlay.bp_size = bp_size
+	_ghost_overlay.bp_buildings = g_buildings
+	_ghost_overlay.bp_wires = g_wires
+	_ghost_overlay.bp_valid = valid
+	_ghost_overlay.bp_cost = total_cost
+	_ghost_overlay.bp_cost_free = economy_manager.sandbox_free_mode
+	_ghost_overlay.bp_nerdy = _is_nerdy_mode()
+	_ghost_overlay.bp_reason = reason
+
+
+func _enter_paste_blueprint_mode(bp: Dictionary) -> void:
+	if bp.is_empty():
+		return
+	var b_arr: Variant = bp.get("buildings", [])
+	var w_arr: Variant = bp.get("wires", [])
+	var b_count := (b_arr as Array).size() if b_arr is Array else 0
+	var w_count := (w_arr as Array).size() if w_arr is Array else 0
+	if b_count == 0 and w_count == 0:
+		return
+	_clipboard_blueprint = bp.duplicate(true)
+	_clipboard_bp_rev += 1
+	_cancel_wire_drag()
+	_cancel_select_drag()
+	_quick_delete_active = false
+	_clear_multi_selection()
+	if selected_building != null:
+		_select_building(null)
+	current_state = ToolState.PASTING_BLUEPRINT
+	placing_def = null
+	placing_blueprint_config = {}
+	_ghost_last_tile = INVALID_TILE
+	hud.set_active_tool("blueprint")
+
+
+func _try_stamp_blueprint(world_pos: Vector2) -> void:
+	if _clipboard_blueprint.is_empty():
+		_set_idle_tool(true)
+		return
+	var bp_size := _get_blueprint_size(_clipboard_blueprint)
+	var anchor := grid_system.world_to_origin_tile(world_pos, bp_size)
+	var check := _validate_blueprint_placement(_clipboard_blueprint, anchor)
+	if not bool(check["valid"]):
+		_post_toast(str(check["reason"]) if not str(check["reason"]).is_empty() else "Cannot place blueprint here", "warning")
+		return
+
+	var total_cost: float = float(check["total_cost"])
+	if not economy_manager.sandbox_free_mode and total_cost > 0.0:
+		if not economy_manager.spend_credits(total_cost):
+			_post_toast("Not enough Coins to place blueprint", "warning")
+			return
+
+	var raw_buildings: Variant = _clipboard_blueprint.get("buildings", [])
+	if raw_buildings is Array:
+		for b_var in (raw_buildings as Array):
+			if not (b_var is Dictionary):
+				continue
+			var b_entry := b_var as Dictionary
+			var def := _get_building_def(StringName(str(b_entry.get("def_id", ""))))
+			if def == null:
+				continue
+			var rel := _parse_vec2i(b_entry.get("rel_tile", [0, 0]))
+			var rot := posmod(int(b_entry.get("rot", 0)), 4)
+			var placed := building_system.place_building(def, anchor + rel, rot)
+			if placed != null:
+				var cfg_var: Variant = b_entry.get("config", {})
+				if cfg_var is Dictionary and not (cfg_var as Dictionary).is_empty():
+					placed.deserialize_state(cfg_var as Dictionary)
+
+	if wire_system != null:
+		var raw_wires: Variant = _clipboard_blueprint.get("wires", [])
+		if raw_wires is Array:
+			for w_var in (raw_wires as Array):
+				if not (w_var is Dictionary):
+					continue
+				var w_entry := w_var as Dictionary
+				var rel := _parse_vec2i(w_entry.get("rel_tile", [0, 0]))
+				var tile := anchor + rel
+				var wtype := str(w_entry.get("type", "wire"))
+				var tier := clampi(int(w_entry.get("tier", 1)), 1, 3)
+				var dirs := _parse_vec2i_array(w_entry.get("dirs", []))
+				if wtype == "crossing":
+					if wire_system.has_method("set_crossing"):
+						wire_system.set_crossing(tile, tier)
+				elif wtype == "junction":
+					var j_dirs: Array[Vector2i] = dirs if not dirs.is_empty() else [Vector2i(1, 0)]
+					if wire_system.has_method("set_junction"):
+						wire_system.set_junction(tile, [j_dirs[0]], tier)
+						for i in range(1, j_dirs.size()):
+							if wire_system.has_method("add_junction_dir"):
+								wire_system.add_junction_dir(tile, j_dirs[i])
+				else:
+					var d := dirs[0] if not dirs.is_empty() else Vector2i(1, 0)
+					if wire_system.has_method("set_wire"):
+						wire_system.set_wire(tile, d, tier)
+
+	_sync_compute_budget()
+	_ghost_last_tile = INVALID_TILE
+
+
+func _on_blueprint_load_requested(bp_data: Dictionary) -> void:
+	if bp_data.is_empty():
+		return
+	if blueprint_modal != null and blueprint_modal.visible:
+		blueprint_modal.close_modal()
+	var bp_name := str(bp_data.get("name", "Blueprint"))
+	var b_arr: Variant = bp_data.get("buildings", [])
+	var w_arr: Variant = bp_data.get("wires", [])
+	var b_count := (b_arr as Array).size() if b_arr is Array else 0
+	var w_count := (w_arr as Array).size() if w_arr is Array else 0
+	if b_count == 0 and w_count == 0:
+		_post_toast("Blueprint '%s' is empty" % bp_name, "warning")
+		return
+	if hud != null and hud.has_method("set_blueprint_available"):
+		hud.set_blueprint_available(true, bp_name)
+	_enter_paste_blueprint_mode(bp_data)
+	_post_toast("Loaded '%s' (%d buildings & %d belts) — click to place or press R to rotate" % [bp_name, b_count, w_count], "info")
+
+
+func _on_blueprint_save_current_requested(bp_name: String) -> void:
+	var bp := _build_blueprint_from_current_selection()
+	if bp.is_empty():
+		_post_toast("Select machines or drag-select a region first!", "warning")
+		return
+	var sm := _get_save_manager()
+	if sm == null or not sm.has_method("save_blueprint"):
+		_post_toast("Blueprint storage unavailable", "error")
+		return
+	var saved: Dictionary = sm.save_blueprint(bp_name, bp)
+	if saved.is_empty():
+		_post_toast("Failed to save blueprint!", "error")
+		return
+	if blueprint_modal != null and blueprint_modal.has_method("rebuild"):
+		blueprint_modal.rebuild()
+	var saved_name := str(saved.get("name", bp_name))
+	var b_count := (bp["buildings"] as Array).size()
+	var w_count := (bp["wires"] as Array).size()
+	_post_toast("Saved blueprint '%s' (%d buildings & %d belts)" % [saved_name, b_count, w_count], "success")
+
+
+func copy_selected_blueprint() -> void:
+	var bp := _build_blueprint_from_current_selection()
+	if bp.is_empty():
+		if selected_building != null and is_instance_valid(selected_building) and selected_building.definition != null and selected_building.definition.id == &"core":
+			_post_toast("Delivery Hub cannot be blueprinted", "warning")
+		else:
+			_post_toast("Select a machine or drag-select a region (Drag M1) to copy", "warning")
+		return
+	var b_count := (bp["buildings"] as Array).size()
+	var w_count := (bp["wires"] as Array).size()
+	var label := _format_selection_summary(b_count, w_count)
+	if b_count == 1 and w_count == 0:
+		var single_def := _get_building_def(StringName(str((bp["buildings"][0] as Dictionary).get("def_id", ""))))
+		if single_def != null:
+			label = single_def.display_name
+	if hud != null and hud.has_method("set_blueprint_available"):
+		hud.set_blueprint_available(true, label)
+	_enter_paste_blueprint_mode(bp)
+	_post_toast("Copied %d buildings & %d belts — click to place or press R to rotate" % [b_count, w_count], "info")
+
+
+func _cut_selection() -> void:
+	var bp := _build_blueprint_from_current_selection()
+	if bp.is_empty():
+		if selected_building != null and is_instance_valid(selected_building) and selected_building.definition != null and selected_building.definition.id == &"core":
+			_post_toast("Delivery Hub cannot be cut", "warning")
+		else:
+			_post_toast("Select a machine or drag-select a region (Drag M1) to cut", "warning")
+		return
+
+	var b_count := (bp["buildings"] as Array).size()
+	var w_count := (bp["wires"] as Array).size()
+	var label := _format_selection_summary(b_count, w_count)
+	var total_refund := 0.0
+
+	if _has_multi_selection():
+		if wire_system != null and wire_system.has_method("has_wire"):
+			for t in _selected_wire_tiles:
+				if wire_system.has_wire(t):
+					wire_system.remove_wire(t)
+		for bid in _selected_building_ids:
+			var b := building_system.buildings_by_id.get(bid, null) as BuildingBase
+			if b == null or not is_instance_valid(b) or b.definition == null or b.definition.id == &"core":
+				continue
+			total_refund += b.definition.build_cost_credits * b.definition.refund_ratio
+			if selected_building == b:
+				_select_building(null)
+			if hovered_building == b:
+				_set_hovered_building(null)
+			building_system.remove_building(bid)
+		if not economy_manager.sandbox_free_mode and total_refund > 0.0:
+			economy_manager.add_credits(total_refund)
+		_sync_compute_budget()
+	elif selected_building != null and is_instance_valid(selected_building) and selected_building.definition != null and selected_building.definition.id != &"core":
+		total_refund = selected_building.definition.build_cost_credits * selected_building.definition.refund_ratio
+		_demolish_building(selected_building, false)
+
+	if hud != null and hud.has_method("set_blueprint_available"):
+		hud.set_blueprint_available(true, label)
+	_enter_paste_blueprint_mode(bp)
+	if not economy_manager.sandbox_free_mode and total_refund > 0.0:
+		_post_toast("Cut %d buildings & %d belts (+%.0f) — click to place or press R to rotate" % [b_count, w_count, total_refund], "info")
+	else:
+		_post_toast("Cut %d buildings & %d belts — click to place or press R to rotate" % [b_count, w_count], "info")
 
 
 func pack_selected_chain_into_recipe_box() -> void:
@@ -1513,7 +2717,7 @@ func pack_selected_chain_into_recipe_box() -> void:
 
 	var mk1_unlocked := research_manager.sandbox_unlocked or research_manager.is_building_unlocked(&"formula_mk1") or research_manager.is_tech_unlocked(&"t2_formula_1")
 	if not mk1_unlocked:
-		_post_toast("Unlock 'Mini Recipe Box' in Upgrades [T] to pack machine chains!", "warning")
+		_post_toast("Unlock 'Mini Recipe Box' in Upgrades to pack machine chains!", "warning")
 		return
 
 	var mk2_unlocked := research_manager.sandbox_unlocked or research_manager.is_building_unlocked(&"formula_mk2") or research_manager.is_tech_unlocked(&"t3_formula_2")
@@ -1567,7 +2771,7 @@ func pack_selected_chain_into_recipe_box() -> void:
 			if field_guide != null:
 				field_guide.record_event(&"aha_algebra", 1)
 			if _floating_popups != null:
-				_floating_popups.spawn(placed.position + Vector2(0.0, -24.0), "📦 Packed: %s" % expr, Color(0.702, 0.533, 1.0), 2.1, 12)
+				_floating_popups.spawn(placed.position + Vector2(0.0, -24.0), "Packed: %s" % expr, Color(0.702, 0.533, 1.0), 2.1, 12)
 			_post_toast("Packed into %s: %s!" % [recipe_def.display_name, expr], "success")
 			return
 
@@ -1578,7 +2782,19 @@ func pack_selected_chain_into_recipe_box() -> void:
 		"rot": rot,
 		"config": cfg,
 	}
-	hud.set_blueprint_available(true, recipe_def.display_name)
+	_clipboard_blueprint = {
+		"size": [eff_fp.x, eff_fp.y],
+		"buildings": [{
+			"def_id": String(recipe_def.id),
+			"rel_tile": [0, 0],
+			"rot": rot,
+			"config": cfg.duplicate(true),
+		}],
+		"wires": [],
+	}
+	_clipboard_bp_rev += 1
+	if hud != null and hud.has_method("set_blueprint_available"):
+		hud.set_blueprint_available(true, recipe_def.display_name)
 	_cancel_wire_drag()
 	current_state = ToolState.PLACING_BUILDING
 	placing_def = recipe_def
@@ -1710,22 +2926,29 @@ func _synthesize_building_expression(b: BuildingBase, depth: int, state: Diction
 
 
 func paste_blueprint() -> void:
+	if not _clipboard_blueprint.is_empty():
+		_enter_paste_blueprint_mode(_clipboard_blueprint)
+		return
 	if copied_blueprint.is_empty():
-		_post_toast("No blueprint copied (select a machine and press Ctrl+C)", "warning")
+		_post_toast("No blueprint copied (select machines and press Ctrl+C, or open Blueprints)", "warning")
 		return
 	var def_id: StringName = copied_blueprint["def_id"]
 	var def := _get_building_def(def_id)
 	if def == null:
 		return
-	if not research_manager.sandbox_unlocked and def.required_tech != &"" and not research_manager.is_building_unlocked(def_id):
-		_post_toast("Blueprint machine requires a Theorem in the Codex [T]", "warning")
-		return
-	_cancel_wire_drag()
-	current_state = ToolState.PLACING_BUILDING
-	placing_def = def
-	placing_rot = int(copied_blueprint.get("rot", 0))
-	placing_blueprint_config = (copied_blueprint.get("config", {}) as Dictionary).duplicate(true)
-	hud.set_active_tool("b:%s" % String(def_id))
+	var rot := int(copied_blueprint.get("rot", 0))
+	var eff_fp := BuildingBase.get_rotated_footprint(def.footprint, rot)
+	var single_bp := {
+		"size": [eff_fp.x, eff_fp.y],
+		"buildings": [{
+			"def_id": String(def_id),
+			"rel_tile": [0, 0],
+			"rot": rot,
+			"config": (copied_blueprint.get("config", {}) as Dictionary).duplicate(true),
+		}],
+		"wires": [],
+	}
+	_enter_paste_blueprint_mode(single_bp)
 
 
 func set_game_speed(spd: float) -> void:
@@ -1763,6 +2986,11 @@ func build_save_payload() -> Dictionary:
 		}
 	var wires_data: Array = wire_system.serialize_wires() if (wire_system != null and wire_system.has_method("serialize_wires")) else []
 	var items_data: Array = wire_system.serialize_items() if (wire_system != null and wire_system.has_method("serialize_items")) else []
+	var unseen_unlocks_data: Array = []
+	if hud != null and hud.has_method("get_unseen_unlocks"):
+		var raw_unseen: Variant = hud.call("get_unseen_unlocks")
+		if raw_unseen is Array:
+			unseen_unlocks_data = (raw_unseen as Array).duplicate()
 
 	return {
 		"mode": game_mode,
@@ -1775,6 +3003,7 @@ func build_save_payload() -> Dictionary:
 		"buildings": building_system.serialize_buildings(),
 		"wires": wires_data,
 		"wire_items": items_data,
+		"unseen_unlocks": unseen_unlocks_data,
 	}
 
 
@@ -1836,9 +3065,18 @@ func load_save_payload(data: Dictionary) -> bool:
 
 	_sync_compute_budget()
 	set_game_speed(sim_clock.game_speed)
+	var unseen_arr: Variant = data.get("unseen_unlocks", [])
+	if unseen_arr is Array:
+		_loaded_unseen_unlocks = (unseen_arr as Array).duplicate()
+		_has_loaded_unseen_unlocks = true
+	else:
+		_loaded_unseen_unlocks = []
+		_has_loaded_unseen_unlocks = false
 	if hud != null:
 		hud.game_mode = game_mode
 		hud.defense_mode_enabled = defense_mode_enabled
+		if _has_loaded_unseen_unlocks and hud.has_method("set_unseen_unlocks"):
+			hud.call("set_unseen_unlocks", _loaded_unseen_unlocks)
 		hud.refresh_all()
 	return true
 

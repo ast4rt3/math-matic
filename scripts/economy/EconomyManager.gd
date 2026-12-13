@@ -536,7 +536,7 @@ func _complete_contract(contract: _ContractData) -> void:
 			events.onboarding_step_changed.emit(get_onboarding_step())
 		if events.has_method("post_notification"):
 			var label: String = contract.title if not contract.title.is_empty() else contract.id
-			events.post_notification("Order Complete: %s (+◉ %.0f)" % [label, contract.reward_credits], "success")
+			events.post_notification("Order Complete: %s (+%.0f)" % [label, contract.reward_credits], "success")
 
 
 func _seed_starter_orders() -> void:
@@ -545,7 +545,7 @@ func _seed_starter_orders() -> void:
 	var o1 := _ContractData.new()
 	o1.id = "starter_1"
 	o1.title = "Warm-Up: Ship 2s"
-	o1.description = "Connect Number Taps into an Adder to deliver 8× 2 to the Delivery Hub."
+	o1.description = "Connect Miners into an Adder to deliver 8× 2 to the Delivery Hub."
 	o1.kind = "quota"
 	o1.tier = 1
 	o1.matcher = {"matcher": "exact", "target": "2"}
@@ -558,7 +558,7 @@ func _seed_starter_orders() -> void:
 	var o2 := _ContractData.new()
 	o2.id = "starter_2"
 	o2.title = "Double Trouble: Ship 4s"
-	o2.description = "Combine 2s or unlock Multiplier in ★ Upgrades to ship 12× 4."
+	o2.description = "Combine 2s or unlock Multiplier in Upgrades to ship 12x 4."
 	o2.kind = "quota"
 	o2.tier = 1
 	o2.matcher = {"matcher": "exact", "target": "4"}
@@ -628,7 +628,7 @@ func _generate_contract(tier: int) -> _ContractData:
 				"Six-Pack Order: 6s",
 			]
 			var descs: Array[String] = [
-				"Combine Number Taps to deliver 15 × 2 to the Delivery Hub.",
+				"Combine Miners to deliver 15 × 2 to the Delivery Hub.",
 				"Mix and ship 20 × 3 to keep your belts humming.",
 				"Bundle up 25 × 4 for a cozy Coin bonus.",
 				"Deliver 30 × 6 — a tidy workshop favorite.",
